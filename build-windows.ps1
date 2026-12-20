@@ -9,7 +9,8 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 $exe = Join-Path $out 'yamusic-rs-fkc.exe'
 Copy-Item "target/$target/fast/yamusic-rs.exe" $exe
 Copy-Item LICENSE (Join-Path $out 'LICENSE.txt')
+Copy-Item README.md (Join-Path $out "README.md")
 $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
 "$hash  yamusic-rs-fkc.exe" | Set-Content -Encoding ASCII (Join-Path $out 'SHA256SUMS.txt')
-Compress-Archive -Path "$out/*" -DestinationPath 'target/yamusic-rs-fkc-windows-x64.zip' -Force
+Compress-Archive -Path @($exe, "$out/LICENSE.txt", "$out/README.md", "$out/SHA256SUMS.txt") -DestinationPath 'target/yamusic-rs-fkc-windows-x64.zip' -Force
 Write-Output $exe

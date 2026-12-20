@@ -1,1 +1,8 @@
 target/
+
+*.log
+.env
+.env.*
+/local-audio.json
+/config.json
+/fkc-list-v2.json
