@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="io.github.spolzermod.yamusicrs"
+    package="io.github.sqze4.yamusicfkc"
     android:versionCode="10201"
     android:versionName="1.2.1">
 
@@ -17,7 +17,7 @@
     </queries>
 
     <application
-        android:label="Яндекс Музыка RS"
+        android:label="Музыка RS FKC"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:hasCode="true"

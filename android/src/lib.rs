@@ -203,6 +203,7 @@ fn run() -> Result<(), slint::PlatformError> {
             if let Some(ui) = weak.upgrade() {
                 sync(&ui, &player, &wave, &queue);
                 tick_sleep(&ui, &player, &sleep);
+                profile::sync_fkc(&ui);
             }
         }
     };

@@ -3,7 +3,7 @@
 # Нужны ANDROID_HOME (SDK с NDK, build-tools и platforms) и JAVA_HOME.
 # Подпись: ключ из ANDROID_KEYSTORE (base64), ANDROID_KEYSTORE_PASSWORD и ANDROID_KEY_ALIAS.
 # Без них APK подписывается временным отладочным ключом: такой годится только для проверки.
-# Результат: target/apk/yamusic-rs-arm64-v8a.apk.
+# Результат: target/apk/yamusic-rs-fkc-arm64-v8a.apk.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -31,12 +31,12 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
 export ANDROID_NDK_ROOT="$NDK" ANDROID_NDK="$NDK" ANDROID_NDK_HOME="$NDK"
 
 TARGET="${CARGO_TARGET_DIR:-android/target}"
-cargo build --release --target "$TRIPLE" --manifest-path android/Cargo.toml --target-dir "$TARGET"
+cargo build --locked --release --target "$TRIPLE" --manifest-path android/Cargo.toml --target-dir "$TARGET"
 
 OUT=target/apk
 STAGE="$OUT/stage"
 rm -rf "$OUT"
-mkdir -p "$STAGE/lib/$ABI"
+mkdir -p "$STAGE/lib/$ABI" "$OUT/classes" "$OUT/gen"
 cp "$TARGET/$TRIPLE/release/libyamusic.so" "$STAGE/lib/$ABI/"
 # oboe собран с c++_shared: библиотеку надо положить рядом.
 cp "$LLVM/sysroot/usr/lib/$TRIPLE/libc++_shared.so" "$STAGE/lib/$ABI/"
@@ -53,7 +53,7 @@ find android/java "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 (cd "$STAGE" && zip -q -r ../unsigned.apk .)
 "$BT/zipalign" -p -f 4 "$UNSIGNED" "$OUT/aligned.apk"
 
-APK="$OUT/yamusic-rs-$ABI.apk"
+APK="$OUT/yamusic-rs-fkc-$ABI.apk"
 # Подпись v1 apksigner при minSdk 26 пропускает, а установщики некоторых оболочек без неё пишут «нет сертификата».
 SIGN="--v1-signing-enabled true"
 if [ -n "${ANDROID_KEYSTORE:-}" ]; then

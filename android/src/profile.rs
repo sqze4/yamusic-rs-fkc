@@ -10,6 +10,7 @@ use yamusic_core::api::{self, Api};
 use yamusic_core::audio::eq;
 use yamusic_core::config::{log, Config};
 use yamusic_core::player::{Cmd, Player};
+use yamusic_core::uncensored;
 use yamusic_core::update::{self, AppInfo};
 
 const APP: AppInfo<'static> = AppInfo {
@@ -57,6 +58,9 @@ pub fn bind(ui: &App, player: &Player) {
     p.set_wave_motion(c.wave_motion);
     p.set_crossfade(c.crossfade_secs > 0);
     p.set_updates(c.check_updates);
+    p.set_uncensored(c.uncensored);
+    uncensored::set_enabled(c.uncensored);
+    p.on_refresh_fkc(uncensored::check_now);
     p.set_eq_on(c.eq_on);
     p.set_eq_preset(c.eq_preset.min(eq::PRESETS.len() - 1) as i32);
     p.set_eq_gains(gains_model(&c.eq_gains));
@@ -98,6 +102,8 @@ pub fn bind(ui: &App, player: &Player) {
             check_updates(&ui);
         }
         c.check_updates = p.get_updates();
+        c.uncensored = p.get_uncensored();
+        uncensored::set_enabled(c.uncensored);
         c.save();
     });
 
@@ -248,4 +254,18 @@ fn check_updates(ui: &App) {
 
 fn gains_model(g: &[f32; 10]) -> ModelRc<f32> {
     ModelRc::from(Rc::new(VecModel::from(g.to_vec())))
+}
+
+pub fn sync_fkc(ui: &App) {
+    let p = ui.global::<Prof>();
+    if p.get_screen() != 2 || !p.get_uncensored() {
+        return;
+    }
+    let (status, stats) = uncensored::status();
+    if p.get_fkc_status() != status.as_str() {
+        p.set_fkc_status(status.into());
+    }
+    if p.get_fkc_stats() != stats.as_str() {
+        p.set_fkc_stats(stats.into());
+    }
 }

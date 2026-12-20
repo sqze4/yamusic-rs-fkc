@@ -1,4 +1,4 @@
-package io.github.spolzermod.yamusicrs;
+package io.github.sqze4.yamusicfkc;
 
 import android.app.Notification;
 import android.app.NotificationChannel;

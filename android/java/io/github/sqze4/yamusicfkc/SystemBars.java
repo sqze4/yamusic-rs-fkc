@@ -1,4 +1,4 @@
-package io.github.spolzermod.yamusicrs;
+package io.github.sqze4.yamusicfkc;
 
 import android.app.Activity;
 import android.os.Build;

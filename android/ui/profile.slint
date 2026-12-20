@@ -20,6 +20,10 @@ export global Prof {
     in-out property <bool> to-end;
     in-out property <bool> wave-motion;
     in-out property <bool> crossfade;
+    in-out property <bool> uncensored;
+    in property <string> fkc-status;
+    in property <string> fkc-stats;
+    callback refresh-fkc();
     in-out property <bool> updates;
     in-out property <bool> eq-on;
     in-out property <int> eq-preset;
@@ -466,6 +470,24 @@ component SettingsPage inherits Screen {
     content-height: col.preferred-height;
     col := VerticalLayout {
         alignment: start;
+        Section { text: "F_ckCensor"; }
+        SetRow {
+            icons: root.icons;
+            title: "Без цензуры";
+            text: "Восстанавливать каталог, аудио и тексты из списка замен";
+            kind: 1;
+            on: Prof.uncensored;
+            clicked => {
+                Prof.uncensored = !Prof.uncensored;
+                Prof.changed();
+            }
+        }
+        if Prof.uncensored: SetRow {
+            icons: root.icons;
+            title: "Проверить обновления списка";
+            text: Prof.fkc-status + (Prof.fkc-stats == "" ? "" : "\n" + Prof.fkc-stats);
+            clicked => { Prof.refresh-fkc(); }
+        }
         Section { text: "Звук и управление"; }
         SetRow {
             icons: root.icons;
@@ -817,7 +839,7 @@ export component AboutPage inherits Rectangle {
         }
         Text {
             height: 72px;
-            text: "Неофициальный клиент Яндекс Музыки\ngithub.com/SpolzerMod/yamusic-rs";
+            text: "Неофициальный клиент Яндекс Музыки\ngithub.com/sqze4/yamusic-rs-fkc";
             color: T.fg.with-alpha(0.48);
             font-size: 15px;
             horizontal-alignment: center;
