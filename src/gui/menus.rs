@@ -95,6 +95,12 @@ impl Ctx {
             let place = if below { classic::Place::Row } else { classic::Place::Player };
             classic::track_menu(&mut items, &t, place, liked, removable);
         }
+        let replaced = yamusic_core::local_audio::path(&t.id).is_some();
+        items.insert(3.min(items.len()), self.menu_entry("local-audio",
+            if replaced { "Выбрать другой файл" } else { "Подменить трек" }, icons.get_m_download(), false));
+        if replaced {
+            items.insert(4.min(items.len()), self.menu_entry("local-reset", "Убрать подмену файла", icons.get_m_info(), false));
+        }
         self.st.borrow_mut().menu.track = Some(t);
         self.show_menu(items, x, y, below);
         self.load_menu_playlists();
@@ -523,6 +529,22 @@ impl Ctx {
             "vibe" => {
                 self.player.send(Cmd::Wave(Source::Seed { station: format!("track:{}", t.id), header: "Моя волна по треку".into(), title: t.title.clone() }));
                 self.start();
+            }
+            "local-audio" | "local-reset" => {
+                let file = if id == "local-audio" {
+                    let files = sys::pick_audio(self.ui().window(), "Подменить трек — MP3, FLAC или M4A");
+                    if files.is_empty() { return; }
+                    if files.len() != 1 { return self.toast("Выберите один аудиофайл"); }
+                    Some(std::path::PathBuf::from(&files[0]))
+                } else { None };
+                let message = if file.is_some() { "Файл выбран" } else { "Подмена файла снята" };
+                std::thread::spawn(move || {
+                    let result = yamusic_core::local_audio::set(t.id, file);
+                    let _ = slint::invoke_from_event_loop(move || with_ctx(|c| match result {
+                        Ok(()) => c.toast(format!("{message}. Изменение вступит в силу при следующем запуске трека")),
+                        Err(e) => c.toast(e),
+                    }));
+                });
             }
             "download" => self.download_track(t),
             "next" | "last" => {

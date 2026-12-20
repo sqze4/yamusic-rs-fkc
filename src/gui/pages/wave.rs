@@ -449,7 +449,8 @@ impl Ctx {
                     }
                     let s = c.player.state();
                     let color = s.track.as_ref().and_then(|t| t.color);
-                    c.sync_vibe(s.playing && c.st.borrow().started, color);
+                    let playing = s.playing && c.st.borrow().started;
+                    c.sync_vibe(playing, color);
                 })
             });
             return;

@@ -16,6 +16,7 @@ use super::{with_ctx, App, CTX, Ctx, Icons, Page};
 use super::shell::notifier;
 
 thread_local! {
+    static FKC_REV: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static VOLUME_SAVE: Timer = Timer::default();
 }
 
@@ -105,6 +106,20 @@ impl Ctx {
                 self.login_start();
             } else if app.get_toast().is_empty() && !app.get_logged_out() {
                 self.toast(e.clone());
+            }
+        }
+        if app.get_uncensored() {
+            let rev = yamusic_core::uncensored::generation();
+            if FKC_REV.with(|old| old.replace(rev) != rev) {
+                let mut st = self.st.borrow_mut();
+                if let Some(net) = &st.net { net.invalidate_catalog(); }
+                st.lyrics.for_key = None;
+                st.track_id = None;
+            }
+            if app.get_page() == Page::Settings {
+                let (status, stats) = yamusic_core::uncensored::status();
+                if app.get_fkc_status() != status.as_str() { app.set_fkc_status(status.into()); }
+                if app.get_fkc_stats() != stats.as_str() { app.set_fkc_stats(stats.into()); }
             }
         }
         if app.get_page() == Page::Settings {

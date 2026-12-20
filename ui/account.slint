@@ -607,6 +607,23 @@ export component SettingsPage inherits Rectangle {
             VerticalLayout {
                 spacing: 8px;
                 SettingItem {
+                    title: T.t("Без цензуры");
+                    desc: T.t("Загружать версии треков из F_ckCensor через GitHub");
+                    toggle: true;
+                    on: App.uncensored;
+                    clicked => { App.setting("uncensored"); }
+                }
+                if App.uncensored: SettingItem {
+                    title: T.t("Проверить обновления базы F_ckCensor");
+                    desc: App.fkc-status;
+                    clicked => { App.setting("fkc-refresh"); }
+                }
+                if App.uncensored && App.fkc-stats != "": Label {
+                    text: App.fkc-stats;
+                    font-size: 12px;
+                    color: Theme.controls-color-primary-text-enabled;
+                }
+                SettingItem {
                     title: T.t("Статус в Discord");
                     desc: App.discord-on && App.discord-status != "" ? App.discord-status : T.t("Показывать в профиле Discord, что вы слушаете");
                     toggle: true;

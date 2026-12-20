@@ -12,6 +12,18 @@ use crate::player::{Audio, Cmd, Msg, PrefetchKey};
 use super::Engine;
 
 pub(super) fn load_track(api: &Api, t: &Track, quality: u8) -> Res<Audio> {
+    if let Some(path) = crate::local_audio::path(&t.id) {
+        match crate::local_audio::open(&path) {
+            Ok(audio) => return Ok(audio),
+            Err(_) => log(format!("трек {}: локальный файл недоступен", t.id)),
+        }
+    }
+    if let Some(url) = crate::uncensored::lookup(&t.id) {
+        match open_replacement(api, url) {
+            Ok(audio) => return Ok(audio),
+            Err(_) => log(format!("трек {}: замена недоступна, пробуем Яндекс", t.id)),
+        }
+    }
     let link = api.stream_url(&t.id, quality)?;
     if !link.expects_flac() {
         return open_track(api, t, link);
@@ -20,6 +32,14 @@ pub(super) fn load_track(api: &Api, t: &Track, quality: u8) -> Res<Audio> {
         log(format!("трек {}: FLAC не открылся ({e}), играет mp3", t.id));
         open_track(api, t, api.mp3_url(&t.id, quality)?)
     })
+}
+
+fn open_replacement(api: &Api, url: String) -> Res<Audio> {
+    let first = api.open_from(&url, 0)?;
+    let again = api.clone();
+    let buf = Buf::download(first, move |from| again.open_from(&url, from))?;
+    let dec = Decoded::open_stream(buf.reader(), false)?;
+    Ok((buf, dec, "F_ckCensor".into()))
 }
 
 fn open_track(api: &Api, t: &Track, link: StreamUrl) -> Res<Audio> {
@@ -105,6 +125,11 @@ impl Engine {
             self.sh().loading = false;
             return;
         }
+        if format == crate::local_audio::LABEL {
+            if let Some(duration) = rodio::Source::total_duration(&src).filter(|d| !d.is_zero()) {
+                self.sh().duration = duration.as_secs_f32();
+            }
+        }
         let fade_in = std::mem::take(&mut self.fade_in);
         let src = self.source(src, fade_in);
         let vol = self.gain();
@@ -150,4 +175,29 @@ impl Engine {
             self.sh().loading = false;
         }
     }
+}
+
+#[test]
+fn replacement_decodes_without_yandex_headers() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let base = format!("http://{}", server.local_addr().unwrap());
+    let api = Api::local_server(base.clone());
+    let worker = thread::spawn(move || {
+        let (mut client, _) = server.accept().unwrap();
+        for line in BufReader::new(&client).lines() {
+            let line = line.unwrap();
+            if line.is_empty() { break; }
+            assert!(!line.to_ascii_lowercase().starts_with("authorization:"));
+        }
+        let audio = include_bytes!("../../../tests/fixtures/silence.mp3");
+        write!(client, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", audio.len()).unwrap();
+        client.write_all(audio).unwrap();
+    });
+    let (_, mut decoder, label) = open_replacement(&api, format!("{base}/tracks/7")).unwrap();
+    assert_eq!(label, "F_ckCensor");
+    assert!(decoder.next().is_some());
+    worker.join().unwrap();
 }

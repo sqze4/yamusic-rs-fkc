@@ -3,26 +3,25 @@
 const APP_NAME: &str = "Яндекс Музыка RS";
 
 fn main() {
-    println!("cargo:rustc-env=APP_NAME={APP_NAME}");
+    let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+    let title = if windows { "Яндекс Музыка RS + F_ckCensor" } else { APP_NAME };
+    println!("cargo:rustc-env=APP_NAME={title}");
     slint_build::compile_with_config(
         "ui/app.slint",
         slint_build::CompilerConfiguration::new().with_style("fluent".into()),
     )
     .unwrap();
-    #[cfg(windows)]
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        resources::embed();
+    if windows {
+        resources::embed(title);
     }
 }
 
 /// Ресурсы exe: описание (его показывают диспетчер задач и свойства файла) и значок из
 /// `icons/app.ico`. Без rc.exe exe собирается без ресурсов.
-#[cfg(windows)]
 mod resources {
-    use super::APP_NAME;
     use std::path::{Path, PathBuf};
 
-    pub fn embed() {
+    pub fn embed(title: &str) {
         let Some(rc) = find_rc() else {
             println!("cargo:warning=rc.exe не найден, exe без значка и описания");
             return;
@@ -31,13 +30,13 @@ mod resources {
         let icon = Path::new(env!("CARGO_MANIFEST_DIR")).join("icons").join("app.ico");
         println!("cargo:rerun-if-changed={}", icon.display());
         std::fs::copy(&icon, out.join("app.ico")).expect("icons/app.ico");
-        let script = format!("#pragma code_page(65001)\n1 ICON \"app.ico\"\n{}", version_info());
+        let script = format!("#pragma code_page(65001)\n1 ICON \"app.ico\"\n{}", version_info(title));
         std::fs::write(out.join("app.rc"), script).unwrap();
 
         let res = out.join("app.res");
         let ok = std::process::Command::new(rc)
             .current_dir(&out)
-            .args(["/nologo", "/fo"])
+            .args(if cfg!(windows) { &["/nologo", "/fo"][..] } else { &["/C", "65001", "/FO"][..] })
             .arg(&res)
             .arg("app.rc")
             .status()
@@ -49,9 +48,9 @@ mod resources {
         }
     }
 
-    fn version_info() -> String {
+    fn version_info(title: &str) -> String {
         let version = std::env::var("CARGO_PKG_VERSION").unwrap();
-        let exe = std::env::var("CARGO_PKG_NAME").unwrap();
+        let exe = "yamusic-rs-fkc";
         let nums: Vec<&str> = version.split(['.', '-']).take(3).collect();
         let num = format!("{},0", nums.join(","));
         format!(
@@ -65,8 +64,8 @@ BEGIN
   BEGIN
     BLOCK "041904B0"
     BEGIN
-      VALUE "FileDescription", "{APP_NAME}"
-      VALUE "ProductName", "{APP_NAME}"
+      VALUE "FileDescription", "{title}"
+      VALUE "ProductName", "{title}"
       VALUE "FileVersion", "{version}"
       VALUE "ProductVersion", "{version}"
       VALUE "InternalName", "{exe}"
@@ -82,6 +81,12 @@ END
         )
     }
 
+    #[cfg(not(windows))]
+    fn find_rc() -> Option<PathBuf> {
+        Some(PathBuf::from("llvm-rc"))
+    }
+
+    #[cfg(windows)]
     fn find_rc() -> Option<PathBuf> {
         let kits = Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin");
         let mut vers: Vec<PathBuf> = std::fs::read_dir(kits).ok()?.filter_map(|e| e.ok().map(|e| e.path())).collect();

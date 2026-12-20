@@ -51,6 +51,29 @@ fn collect_artist_tracks(mut fetch: impl FnMut(usize) -> Res<Value>) -> Res<Vec<
     Ok(tracks)
 }
 
+fn restored_tracks(artist: &str, mut tracks: Vec<Track>) -> Vec<Track> {
+    if let Some(db) = crate::uncensored::catalog() {
+        let mut seen: std::collections::HashSet<_> = tracks.iter().map(|t| t.id.clone()).collect();
+        tracks.extend(db.artist_tracks(artist).filter(|t| seen.insert(t.id.clone())).cloned());
+    }
+    tracks
+}
+
+fn restored_albums(artist: &str, mut cards: Vec<Card>) -> Vec<Card> {
+    if let Some(db) = crate::uncensored::catalog() {
+        for release in db.releases(artist) {
+            if let Some(album) = parse_album(&release) {
+                let card = album_card(&album);
+                if !cards.iter().any(|c| c.target == card.target) {
+                    cards.push(card);
+                }
+            }
+        }
+        cards.sort_by_key(|c| std::cmp::Reverse(c.year.get(..4).and_then(|y| y.parse::<u32>().ok()).unwrap_or(0)));
+    }
+    cards
+}
+
 impl Api {
     /// Трейлер исполнителя, альбома или плейлиста: заголовок и несколько треков.
     pub fn trailer(&self, path: &str) -> Res<(String, Vec<Track>)> {
@@ -100,9 +123,32 @@ impl Api {
         })
     }
 
+    pub(crate) fn artist_info(&self, id: &str) -> Res<(Artist, Value)> {
+        let db = crate::uncensored::catalog();
+        let local = db.as_ref().and_then(|db| db.artist(id));
+        let info = match self.get_raw(&format!("/artists/{id}/info")) {
+            Ok(info) => info,
+            Err(e) if local.is_none() => return Err(e),
+            Err(_) => Value::Null,
+        };
+        let mut artist = info.get("artist").and_then(parse_artist).or_else(|| local.cloned()).ok_or("нет данных об исполнителе")?;
+        if let Some(local) = local {
+            if artist.tracks == 0 || artist.name.trim().is_empty() { artist.name.clone_from(&local.name); }
+            artist.tracks = artist.tracks.max(local.tracks);
+        }
+        Ok((artist, info))
+    }
+
     pub fn artist_full(&self, id: &str) -> Res<ArtistFull> {
-        let info = self.get_raw(&format!("/artists/{id}/info"))?;
-        let a = info.get("artist").and_then(parse_artist).ok_or("нет данных об исполнителе")?;
+        let (a, info) = self.artist_info(id)?;
+        if info.get("artist").and_then(parse_artist).is_none() {
+            let mut popular = restored_tracks(id, Vec::new());
+            popular.truncate(if CLASSIC.load(Ordering::Relaxed) { 10 } else { 5 });
+            return Ok(ArtistFull {
+                id: a.id, name: a.name, cover: a.cover, popular,
+                albums: restored_albums(id, Vec::new()), ..Default::default()
+            });
+        }
         let tracks = self.get_raw(&format!("/artists/{id}/tracks")).unwrap_or_default();
         let fam = self.get_raw(&format!("/artists/{id}/familiar-you/info?withWaveInfo=true&withCollectionInfo=true")).unwrap_or_default();
         let block = |b: &str| cards(&self.get_raw(&format!("/artists/{id}/blocks/{b}")).unwrap_or_default());
@@ -117,12 +163,16 @@ impl Api {
             cover: a.cover.clone(),
             color: a.color,
             listeners: info.pointer("/stats/lastMonthListeners").and_then(|x| x.as_u64()),
-            popular: tracks.get("tracks").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(parse_track).take(if CLASSIC.load(Ordering::Relaxed) { 10 } else { 5 }).collect()).unwrap_or_default(),
+            popular: {
+                let limit = if CLASSIC.load(Ordering::Relaxed) { 10 } else { 5 };
+                let rows = tracks["tracks"].as_array().into_iter().flatten().filter_map(parse_track).take(limit).collect::<Vec<_>>();
+                if rows.len() < limit { restored_tracks(id, rows).into_iter().take(limit).collect() } else { rows }
+            },
             familiar_tracks: fam.pointer("/collection/trackCount").and_then(|x| x.as_u64()).unwrap_or(0)
                 + fam.pointer("/wave/trackCount").and_then(|x| x.as_u64()).unwrap_or(0),
             familiar_albums: fam.pointer("/collection/albumCount").and_then(|x| x.as_u64()).unwrap_or(0),
             studio: by_year(block("artist-studio-albums")),
-            albums: by_year(block("artist-albums")),
+            albums: restored_albums(id, by_year(block("artist-albums"))),
             playlists: block("artist-playlists"),
             compilations: block("artist-compilations"),
             similar: block("similar-artists"),
@@ -217,8 +267,18 @@ impl Api {
 
     /// Все альбомы исполнителя: discography-albums, direct-albums или also-albums.
     pub fn artist_albums(&self, id: &str, path: &str) -> Res<Vec<Card>> {
-        let v = self.get_raw(&format!("/artists/{id}/{path}?page=0&page-size=200&sort-by=year"))?;
-        Ok(v.get("albums").and_then(|a| a.as_array()).map(|a| a.iter().filter_map(parse_album).map(|a| album_card(&a)).collect()).unwrap_or_default())
+        let _ = crate::uncensored::catalog();
+        let response = self.get_raw(&format!("/artists/{id}/{path}?page=0&page-size=200&sort-by=year"));
+        let v = match response {
+            Ok(v) => v,
+            Err(e) if path == "direct-albums" => {
+                let cards = restored_albums(id, Vec::new());
+                return if cards.is_empty() { Err(e) } else { Ok(cards) };
+            }
+            Err(e) => return Err(e),
+        };
+        let cards = v.get("albums").and_then(Value::as_array).into_iter().flatten().filter_map(parse_album).map(|a| album_card(&a)).collect();
+        Ok(if path == "direct-albums" { restored_albums(id, cards) } else { cards })
     }
 
     pub fn label_albums(&self, id: &str, limit: usize, by_popularity: bool) -> Res<Vec<Card>> {
@@ -258,6 +318,7 @@ impl Api {
     }
 
     pub fn tracks(&self, ids: &[String]) -> Res<Vec<Track>> {
+        let _ = crate::uncensored::catalog();
         let mut out = Vec::with_capacity(ids.len());
         for chunk in ids.chunks(250) {
             let v = self.send(self.req(Method::POST, "/tracks").form(&[("track-ids", chunk.join(","))]))?;
@@ -269,13 +330,22 @@ impl Api {
     }
 
     pub fn search(&self, text: &str, kind: &str) -> Res<Search> {
-        let v = self.get("/search", &[("text", text), ("type", kind), ("page", "0"), ("nocorrect", "false")])?;
-        Ok(Search {
-            tracks: results(&v, "tracks", parse_track),
-            artists: results(&v, "artists", parse_artist),
-            albums: results(&v, "albums", parse_album),
-            playlists: results(&v, "playlists", parse_playlist),
-        })
+        let db = crate::uncensored::catalog();
+        let response = self.get("/search", &[("text", text), ("type", kind), ("page", "0"), ("nocorrect", "false")]);
+        let v = response.as_ref().unwrap_or(&Value::Null);
+        let mut out = Search {
+            tracks: results(v, "tracks", parse_track),
+            artists: results(v, "artists", parse_artist),
+            albums: results(v, "albums", parse_album),
+            playlists: results(v, "playlists", parse_playlist),
+        };
+        if let Some(db) = db {
+            db.merge_search(text, kind, &mut out);
+        }
+        if out.tracks.is_empty() && out.artists.is_empty() && out.albums.is_empty() {
+            response?;
+        }
+        Ok(out)
     }
 
     /// Подсказки поиска: лучший результат и варианты запроса.
@@ -334,16 +404,57 @@ impl Api {
     }
 
     pub fn artist_tracks(&self, id: &str) -> Res<Vec<Track>> {
-        collect_artist_tracks(|page| self.get_raw(&format!("/artists/{id}/tracks?page={page}&page-size=100")))
+        let _ = crate::uncensored::catalog();
+        let result = collect_artist_tracks(|page| self.get_raw(&format!("/artists/{id}/tracks?page={page}&page-size=100")));
+        match result {
+            Ok(tracks) => Ok(restored_tracks(id, tracks)),
+            Err(e) => {
+                let local = restored_tracks(id, Vec::new());
+                if local.is_empty() { Err(e) } else { Ok(local) }
+            }
+        }
     }
 
     pub fn album(&self, id: &str) -> Res<(Album, Vec<Track>)> {
-        let v = self.get(&format!("/albums/{id}/with-tracks"), &[])?;
+        let response = self.get(&format!("/albums/{id}/with-tracks"), &[]);
+        let v = if let Some(db) = crate::uncensored::catalog() {
+            let v = db.restore(id, response.as_ref().ok().cloned().unwrap_or_default(), |ids| {
+                let mut found = Vec::new();
+                for chunk in ids.chunks(250) {
+                    let req = self.req(Method::POST, "/tracks").form(&[("track-ids", chunk.join(","))]);
+                    if let Ok(Value::Array(rows)) = self.send(req) {
+                        found.extend(rows);
+                    }
+                }
+                found
+            });
+            if !v["title"].is_string() || (response.is_err() && album_tracks(&v).is_empty()) {
+                response?
+            } else {
+                v
+            }
+        } else {
+            response?
+        };
         let album = parse_album(&v).ok_or("нет данных об альбоме")?;
         Ok((album, album_tracks(&v)))
     }
 
+    fn original_lyrics(&self, track_id: &str) -> Option<Lyrics> {
+        use std::io::Read;
+        let url = crate::uncensored::lyrics_url(track_id)?;
+        let response = self.http.get(&url).timeout(std::time::Duration::from_secs(5))
+            .send().ok()?.error_for_status().ok()?;
+        let mut text = String::new();
+        response.take(1024 * 1024 + 1).read_to_string(&mut text).ok()?;
+        if text.len() > 1024 * 1024 || !crate::uncensored::enabled() { return None; }
+        replacement_lyrics(&url, &text)
+    }
+
     pub fn lyrics(&self, track_id: &str) -> Res<Lyrics> {
+        if let Some(lyrics) = self.original_lyrics(track_id) {
+            return Ok(lyrics);
+        }
         let mut out = Lyrics::default();
         for format in ["LRC", "TEXT"] {
             let ts = now().as_secs().to_string();
@@ -442,4 +553,29 @@ mod tests {
         let wrapped = promotion_card("albums", &serde_json::json!({"album": album})).unwrap();
         assert_eq!((flat.title.as_str(), wrapped.title.as_str()), ("HYPNOTIZE", "HYPNOTIZE"));
     }
+}
+
+fn replacement_lyrics(url: &str, body: &str) -> Option<Lyrics> {
+    let text = body.trim_start_matches('\u{feff}').trim();
+    if text.is_empty() || text.starts_with('<') || text.contains('\0') { return None; }
+    let mut lyrics = Lyrics { source: "F_ckCensor".into(), ..Default::default() };
+    if url.split('?').next()?.to_ascii_lowercase().ends_with(".lrc") {
+        lyrics.synced = parse_lrc(text);
+        if lyrics.synced.is_empty() || lyrics.synced.iter().any(|l| !l.from.is_finite() || l.from < 0.0) {
+            return None;
+        }
+    } else {
+        lyrics.text = text.lines().map(str::to_owned).collect();
+    }
+    Some(lyrics)
+}
+
+#[test]
+fn original_text_and_timestamps() {
+    let lyrics = replacement_lyrics("a.lrc?v=2", "\u{feff}[00:01.50]один\r\n[00:04.25]два").unwrap();
+    assert_eq!(lyrics.synced[0].from, 1.5);
+    assert_eq!(lyrics.synced[0].to, Some(4.25));
+    assert_eq!(replacement_lyrics("a.txt", "текст").unwrap().text, ["текст"]);
+    assert!(replacement_lyrics("a.lrc", "ошибка").is_none());
+    assert!(replacement_lyrics("a.txt", "<html>").is_none());
 }

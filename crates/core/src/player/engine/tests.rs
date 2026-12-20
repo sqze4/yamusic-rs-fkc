@@ -85,7 +85,7 @@ fn superseded_prefetch_starts_a_new_worker() {
     engine.api = Some(Api::local_server(format!("http://{}", server.local_addr().unwrap())));
     let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
     let key = PrefetchKey::current(&track.id);
-    engine.prefetching = Some(PrefetchKey { id: key.id.clone(), quality: key.quality.wrapping_add(1) });
+    engine.prefetching = Some(PrefetchKey { quality: key.quality.wrapping_add(1), ..key.clone() });
     engine.q.queue.push_back(track);
     engine.sh().duration = 10.0;
     engine.prefetch_next();

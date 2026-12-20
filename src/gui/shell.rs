@@ -358,7 +358,7 @@ fn check_updates(weak: &slint::Weak<AppWindow>) {
         app.set_update_failed(res.is_err());
         let status = match res {
             Ok(Some(r)) => {
-                app.set_update_can_install(cfg!(windows) && r.exe.is_some());
+                app.set_update_can_install(crate::platform::update::CAN_INSTALL && r.exe.is_some());
                 app.set_update_version(r.version.clone().into());
                 let status = format!("Проверено в {time}: доступна версия {}", r.version);
                 UPDATE.with(|u| *u.borrow_mut() = Some(r));
@@ -412,7 +412,7 @@ pub(super) fn start_updates(ui: &AppWindow) {
         let notify_only = CTX.with(|c| {
             c.borrow().as_ref().is_some_and(|c| c.st.borrow().cfg.update_notify_only)
         });
-        if notify_only || !cfg!(windows) || r.exe.is_none() {
+        if notify_only || !crate::platform::update::CAN_INSTALL || r.exe.is_none() {
             sys::open_url(&r.page);
             return;
         }

@@ -340,6 +340,20 @@ impl Ctx {
                 st.cfg.donate_hidden = env!("CARGO_PKG_VERSION").into();
                 st.cfg.save();
             }
+            "fkc-refresh" => {
+                yamusic_core::uncensored::check_now();
+                app.set_fkc_status("Проверка…".into());
+            }
+            "uncensored" => {
+                let on = !app.get_uncensored();
+                app.set_uncensored(on);
+                yamusic_core::uncensored::set_enabled(on);
+                let mut st = self.st.borrow_mut();
+                if let Some(net) = &st.net { net.invalidate_catalog(); }
+                st.lyrics.for_key = None;
+                st.cfg.uncensored = on;
+                st.cfg.save();
+            }
             "discord" => {
                 let on = !app.get_discord_on();
                 app.set_discord_on(on);

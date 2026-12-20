@@ -24,6 +24,5 @@ pub use types::{
 };
 pub use wave::{allow_explicit, session_event, wave_key, ALLOW_EXPLICIT, LESS_AI};
 
-pub(crate) use types::parse_artist;
 
 pub use types::parse_track;

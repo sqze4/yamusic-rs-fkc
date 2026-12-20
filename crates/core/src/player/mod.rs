@@ -146,17 +146,29 @@ pub enum Cmd {
 
 #[derive(Clone, PartialEq, Eq)]
 struct PrefetchKey {
+    local: Option<std::path::PathBuf>,
+    uncensored: bool,
+    revision: u64,
     id: String,
     quality: u8,
 }
 
 impl PrefetchKey {
     fn current(id: &str) -> Self {
-        Self { id: id.to_owned(), quality: crate::api::QUALITY.load(std::sync::atomic::Ordering::Relaxed) }
+        Self {
+            local: crate::local_audio::path(id),
+            uncensored: crate::uncensored::enabled(),
+            revision: crate::uncensored::generation(),
+            id: id.to_owned(),
+            quality: crate::api::QUALITY.load(std::sync::atomic::Ordering::Relaxed),
+        }
     }
 
     fn matches(&self, id: &str) -> bool {
         self.id == id && self.quality == crate::api::QUALITY.load(std::sync::atomic::Ordering::Relaxed)
+            && self.uncensored == crate::uncensored::enabled()
+            && self.revision == crate::uncensored::generation()
+            && self.local == crate::local_audio::path(id)
     }
 }
 

@@ -5,6 +5,10 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// Релизы исходного репозитория не содержат локальную интеграцию F_ckCensor.
+/// Показываем страницу релиза, исключая замену работающей сборки.
+pub const CAN_INSTALL: bool = false;
+
 /// Аргумент, с которым обновлённый exe ждёт, пока закроется старый.
 pub const AFTER_UPDATE: &str = "--after-update";
 

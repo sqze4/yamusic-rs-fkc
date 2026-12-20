@@ -586,6 +586,11 @@ pub(super) fn playlist_remove_index(list: &Value, track: &Track) -> Res<usize> {
 }
 
 pub fn parse_track(v: &Value) -> Option<Track> {
+    let patched = crate::uncensored::track(v);
+    decode_track(patched.as_ref().unwrap_or(v))
+}
+
+pub(crate) fn decode_track(v: &Value) -> Option<Track> {
     if v.get("available").and_then(|x| x.as_bool()) == Some(false) {
         return None;
     }
@@ -696,6 +701,11 @@ pub(super) fn radio_list(v: &Value) -> Vec<RadioStation> {
 }
 
 pub(super) fn parse_album(v: &Value) -> Option<Album> {
+    let patched = crate::uncensored::album(v);
+    decode_album(patched.as_ref().unwrap_or(v))
+}
+
+pub(crate) fn decode_album(v: &Value) -> Option<Album> {
     let artist_list = artists_of(v);
     Some(Album {
         id: s(v.get("id"))?,

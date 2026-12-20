@@ -140,8 +140,7 @@ fn fetch(api: &Api, uid: &str, key: &str) -> Res<Data> {
             })
         }),
         "artist-tracks" | "familiar" => {
-            let info = api.get_raw(&format!("/artists/{arg}/info"))?;
-            let a = info.get("artist").and_then(crate::api::parse_artist).ok_or("нет данных об исполнителе")?;
+            let (a, _) = api.artist_info(arg)?;
             let familiar = kind == "familiar";
             Ok(Data::List(ListData {
                 kind: ListKind::Artist,
@@ -235,6 +234,17 @@ impl Net {
     /// Обновляем «Мне нравится» и коллекцию в том порядке, в каком сервер подтвердил лайки.
     pub fn like_saved(&self, track: &Track, liked: bool) {
         self.update_likes(track, liked, true);
+    }
+
+    /// Перечитать каталог при следующем открытии после смены источника метаданных.
+    pub fn invalidate_catalog(&self) {
+        self.store.lock().unwrap().retain(|key, slot| {
+            if matches!(key.split(':').next(), Some("album" | "artist" | "artist-tracks" | "playlist" | "likes" | "search" | "lyrics")) {
+                if !slot.loading { return false; }
+                slot.refresh_again = true;
+            }
+            true
+        });
     }
 
     /// Выкинуть ключ из кэша: при следующем открытии загрузится заново.

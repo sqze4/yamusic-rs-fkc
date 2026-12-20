@@ -252,6 +252,7 @@ impl Api {
 
     pub fn playlist(&self, uid: &str, kind: &str) -> Res<(Playlist, Vec<Track>)> {
         let v = self.get(&format!("/users/{uid}/playlists/{kind}"), &[])?;
+        let _ = crate::uncensored::catalog();
         let pl = parse_playlist(&v).ok_or("нет данных о плейлисте")?;
         let items = v.get("tracks").and_then(|t| t.as_array()).cloned().unwrap_or_default();
         let revision = v.get("revision").and_then(Value::as_u64);

@@ -506,6 +506,9 @@ export global App {
     public pure function wheel-volume(dy: length) -> float {
         return max(0, min(1, volume + (wheel-smooth ? 0.02 * dy / wheel-notch : (dy > 0 ? 0.02 : -0.02))));
     }
+    in property <bool> uncensored;
+    in property <string> fkc-status;
+    in property <string> fkc-stats;
     // Статус «Слушает» в профиле Discord и что с ним сейчас.
     in property <bool> discord-on;
     in property <string> discord-status;

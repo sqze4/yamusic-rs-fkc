@@ -308,6 +308,18 @@ export component ClassicSettings inherits Rectangle {
                         clicked => { App.setting("less-ai"); }
                     }
                     SwitchItem {
+                        title: T.t("Без цензуры");
+                        desc: T.t("Загружать версии треков из F_ckCensor через GitHub");
+                        on: App.uncensored;
+                        clicked => { App.setting("uncensored"); }
+                    }
+                    if App.uncensored: RoundAction {
+                        text: T.t("Проверить базу F_ckCensor");
+                        clicked => { App.setting("fkc-refresh"); }
+                    }
+                    if App.uncensored: Note { text: App.fkc-status; }
+                    if App.uncensored: Note { text: App.fkc-stats; }
+                    SwitchItem {
                         title: T.t("Статус в Discord");
                         desc: App.discord-on && App.discord-status != "" ? App.discord-status : T.t("Показывать в профиле Discord, что вы слушаете");
                         on: App.discord-on;

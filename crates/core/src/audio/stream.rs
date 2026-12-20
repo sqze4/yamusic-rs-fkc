@@ -60,6 +60,14 @@ pub struct Buf {
 }
 
 impl Buf {
+    pub(crate) fn local(path: &std::path::Path) -> io::Result<Arc<Self>> {
+        if !path.is_file() { return Err(io::Error::other("Файл недоступен")); }
+        let file = File::open(path)?;
+        let have = file.metadata()?.len();
+        let state = State { have, len: Some(have), done: true, err: None };
+        Ok(Arc::new(Self { file, state: Mutex::new(state), cv: Condvar::new() }))
+    }
+
     fn new() -> io::Result<Buf> {
         Ok(Buf { file: temp_file()?, state: Mutex::default(), cv: Condvar::new() })
     }

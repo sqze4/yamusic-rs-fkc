@@ -30,6 +30,7 @@ pub struct Config {
     /// Unix-время, когда токен истечёт.
     pub token_expires: Option<u64>,
     pub volume: f32,
+    pub uncensored: bool,
     pub discord_enabled: bool,
     pub discord_app_id: String,
     /// Версия RS, в которой спрятали карточку доната: в следующей она снова видна.
@@ -106,6 +107,7 @@ impl Default for Config {
             token_plain: None,
             token_expires: None,
             volume: 0.6,
+            uncensored: false,
             discord_enabled: true,
             discord_app_id: String::new(),
             donate_hidden: String::new(),
@@ -313,7 +315,7 @@ impl Config {
 
 /// На Linux без связки ключей токен лежит открытым текстом, поэтому файл сразу создаётся
 /// только для владельца, а не получает права после записи.
-fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);

@@ -43,7 +43,23 @@ fn main() -> Result<(), slint::PlatformError> {
     // Skia без видеокарты: память не зависит от драйвера (с OpenGL или D3D окно занимает
     // в 2–3 раза больше). Режим работы («Плавный» или «Лёгкий») меняет только анимации
     // и кэши и переключается на лету (gui::apply_mode).
-    slint::BackendSelector::new().backend_name("winit".into()).renderer_name("skia-software".into()).select()?;
+    let backend = slint::BackendSelector::new().backend_name("winit".into()).renderer_name("skia-software".into());
+    // В Wayland softbuffer может зависнуть в buffer_mut при ожидании освобождения буфера.
+    // Выбор XWayland касается только окна winit, окружение дочерних процессов сохраняется.
+    #[cfg(target_os = "linux")]
+    let backend = {
+        use slint::winit_030::winit::{event_loop::EventLoop, platform::x11::EventLoopBuilderExtX11};
+        let available = |key| std::env::var_os(key).is_some_and(|v| !v.is_empty());
+        if available("DISPLAY") && available("WAYLAND_DISPLAY") && !available("YAMUSIC_NATIVE_WAYLAND") {
+            let mut builder = EventLoop::with_user_event();
+            builder.with_x11();
+            yamusic_core::config::log("Окно: XWayland (winit X11)");
+            backend.with_winit_event_loop_builder(builder)
+        } else {
+            backend
+        }
+    };
+    backend.select()?;
     // По app_id (Wayland) и WM_CLASS (X11) окружение находит .desktop и значок.
     #[cfg(target_os = "linux")]
     slint::set_xdg_app_id("yamusic-rs")?;

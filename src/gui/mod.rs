@@ -213,10 +213,12 @@ pub fn run(start_hidden: bool) -> Result<(), slint::PlatformError> {
     yamusic_core::api::CLASSIC.store(cfg.skin == "classic", Ordering::Relaxed);
 
     let platform = PlatformHandles::spawn(&player, cfg.discord_enabled, cfg.discord_app_id.clone());
+    yamusic_core::uncensored::set_enabled(cfg.uncensored);
+    app.set_uncensored(cfg.uncensored);
     app.set_discord_on(cfg.discord_enabled);
     app.set_autostart(sys::autostart_enabled());
     app.set_check_updates(cfg.check_updates);
-    app.set_update_install_supported(cfg!(windows));
+    app.set_update_install_supported(crate::platform::update::CAN_INSTALL);
     app.set_update_notify_only(cfg.update_notify_only);
     app.set_allow_explicit(cfg.allow_explicit);
     app.set_linux(cfg!(target_os = "linux"));
@@ -280,6 +282,8 @@ pub fn run(start_hidden: bool) -> Result<(), slint::PlatformError> {
     if !start_hidden {
         reveal(&ui);
     }
+    #[cfg(target_os = "linux")]
+    let _watchdog = monitor_ui();
     slint::run_event_loop_until_quit()?;
     player.leave();
     save_places(&ui, &places);
@@ -287,4 +291,31 @@ pub fn run(start_hidden: bool) -> Result<(), slint::PlatformError> {
     // Фоновые потоки (аудио, сеть, обложки) не ждём: иначе процесс может остаться
     // без окна и держать мьютекс, и следующий запуск молча закроется.
     std::process::exit(0)
+}
+
+/// Только для diagnose.sh. SIGURG по умолчанию игнорируется, GDB снимает стек.
+#[cfg(target_os = "linux")]
+fn monitor_ui() -> Option<slint::Timer> {
+    use std::sync::mpsc::sync_channel;
+    use std::time::Duration;
+
+    if std::env::var_os("YAMUSIC_WATCHDOG").is_none() {
+        return None;
+    }
+    let timer = slint::Timer::default();
+    let (tx, rx) = sync_channel(1);
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
+        let _ = tx.try_send(());
+    });
+    std::thread::spawn(move || {
+        while let Ok(()) = rx.recv_timeout(Duration::from_secs(6)) {}
+        // После закрытия таймера снимать стек не нужно.
+        if matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+            log("Диагностика: окно не обработало таймер за 6 секунд");
+            let _ = std::process::Command::new("/usr/bin/kill")
+                .args(["-URG", &std::process::id().to_string()])
+                .status();
+        }
+    });
+    Some(timer)
 }
