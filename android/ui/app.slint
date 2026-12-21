@@ -420,7 +420,7 @@ export component App inherits EdgeSwipeGuard {
                     alignment: center;
                     spacing: 6px;
                     MarqueeText {
-                        width: parent.width - (Now.explicit ? 22px : 0px);
+                        width: min(parent.width - (Now.explicit ? 22px : 0px), self.natural-width);
                         height: 30px;
                         text: Now.title != "" ? Now.title : Now.status;
                         text-color: #ffffff99;

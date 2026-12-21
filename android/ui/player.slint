@@ -294,7 +294,7 @@ export component Player inherits Rectangle {
                     alignment: start;
                     spacing: 6px;
                     MarqueeText {
-                        width: parent.width - (Now.explicit ? 22px : 0px);
+                        width: min(parent.width - (Now.explicit ? 22px : 0px), self.natural-width);
                         height: 30px;
                         text: Now.version == "" ? Now.title : Now.title + " (" + Now.version + ")";
                         text-color: #fff;

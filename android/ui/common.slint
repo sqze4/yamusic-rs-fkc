@@ -213,6 +213,7 @@ export component Cover inherits Rectangle {
 
 /// Однострочный заголовок: длинный текст плавно ходит между краями области.
 export component MarqueeText inherits Rectangle {
+    out property <length> natural-width: label.preferred-width;
     in property <string> text;
     in property <color> text-color: #fff;
     in property <length> font-size: 17px;
