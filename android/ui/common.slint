@@ -211,6 +211,35 @@ export component Cover inherits Rectangle {
     }
 }
 
+/// Однострочный заголовок: длинный текст плавно ходит между краями области.
+export component MarqueeText inherits Rectangle {
+    in property <string> text;
+    in property <color> text-color: #fff;
+    in property <length> font-size: 17px;
+    in property <string> font-family;
+    in property <int> font-weight: 400;
+    clip: true;
+
+    Text {
+        x: min(0px, parent.width - self.preferred-width);
+        width: self.preferred-width;
+        height: parent.height;
+        text: root.text;
+        color: root.text-color;
+        font-size: root.font-size;
+        font-family: root.font-family;
+        font-weight: root.font-weight;
+        vertical-alignment: center;
+        animate x {
+            duration: max(2500ms, (self.preferred-width - parent.width) / 1px * 35ms);
+            delay: 700ms;
+            iteration-count: -1;
+            direction: alternate;
+            enabled: self.preferred-width > parent.width;
+        }
+    }
+}
+
 /// Трек в списке: обложка 52, название, исполнители и «ещё».
 export component TrackRow inherits Rectangle {
     in property <Row> item;

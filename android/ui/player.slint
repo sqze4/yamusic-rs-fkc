@@ -1,7 +1,7 @@
 // Полный плеер, как в мобильном клиенте: обложка или текст, кнопки, исполнитель, похожие
 // треки, плейлисты, таймер и звук. Координаты в dp сняты с оригинала на экране 411 dp.
 
-import { Now, IconButton, SkipIcon, DeviceIcon, CollapseIcon, Cover, TrackRow, T } from "common.slint";
+import { Now, IconButton, SkipIcon, DeviceIcon, CollapseIcon, Cover, TrackRow, MarqueeText, T } from "common.slint";
 
 /// Кнопка 72×48 под плеером: повтор, текст, таймер, звук.
 component PillButton inherits Rectangle {
@@ -293,14 +293,13 @@ export component Player inherits Rectangle {
                     height: 30px;
                     alignment: start;
                     spacing: 6px;
-                    Text {
+                    MarqueeText {
                         width: parent.width - (Now.explicit ? 22px : 0px);
+                        height: 30px;
                         text: Now.version == "" ? Now.title : Now.title + " (" + Now.version + ")";
-                        color: #fff;
+                        text-color: #fff;
                         font-size: 21px;
                         font-weight: 700;
-                        overflow: elide;
-                        vertical-alignment: center;
                     }
                     if Now.explicit: Image {
                         y: 7px;

@@ -1,6 +1,6 @@
 // Фон «Моей волны» рисует OpenGL под прозрачным окном.
 
-import { Icons, WheelCard, Row, ArtistCard, Now, Cover, T } from "common.slint";
+import { Icons, WheelCard, Row, ArtistCard, Now, Cover, MarqueeText, T } from "common.slint";
 import { Player } from "player.slint";
 import { MenuSheet, QualitySheet, TimerSheet, TrackSheet, PickSheet, ArtistsSheet, AboutSheet, SortSheet } from "sheets.slint";
 import { Prof, ProfileScreens, AboutPage, LogoutSheet } from "profile.slint";
@@ -419,15 +419,14 @@ export component App inherits EdgeSwipeGuard {
                     animate x { duration: plate-swipe.swiping ? 0ms : 200ms; }
                     alignment: center;
                     spacing: 6px;
-                    Text {
+                    MarqueeText {
                         width: parent.width - (Now.explicit ? 22px : 0px);
+                        height: 30px;
                         text: Now.title != "" ? Now.title : Now.status;
-                        color: #ffffff99;
+                        text-color: #ffffff99;
                         font-family: "YS Music Headline";
                         font-weight: 700;
                         font-size: 17px;
-                        overflow: elide;
-                        vertical-alignment: center;
                     }
                     if Now.explicit: Image {
                         y: (56px - 16px) / 2;
