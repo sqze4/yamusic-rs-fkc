@@ -4,8 +4,8 @@ use crate::{now, sys, App, Icons, PBlock, PCard, PPage, PRow, Pages, IMAGES};
 use chrono::{Datelike, NaiveDate};
 use serde_json::Value;
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -154,6 +154,7 @@ struct PageData {
     /// Вкладки страницы («Популярное / История»): полоса вкладок встаёт после head.
     tabs: Vec<(String, Vec<Block>)>,
     tab: usize,
+    search_defs: Vec<Vec<landing::BlockDef>>,
     entity: Entity,
 }
 
@@ -177,6 +178,17 @@ impl PageData {
     }
 
     /// Играет трек с этой страницы, у исполнителя — его волна.
+    fn estimated_bytes(&self) -> usize {
+        let blocks = self.head.iter().chain(self.tabs.iter().flat_map(|(_, rows)| rows));
+        blocks.map(|b| {
+            let cards = b.cards.len() + b.tabs.iter().map(|(_, c)| c.len()).sum::<usize>();
+            let tracks = b.tracks.len();
+            std::mem::size_of::<Block>() + b.text.len()
+                + cards * (std::mem::size_of::<LCard>() + 256)
+                + tracks * (std::mem::size_of::<Track>() + 512)
+        }).sum()
+    }
+
     fn is_playing(&self, now: &Shared) -> bool {
         if now.track.is_none() { return false; }
         match &self.entity {
@@ -221,13 +233,13 @@ const PART_CARDS: usize = 12;
 struct Part {
     block: usize,
     rows: Range<usize>,
-    loaded: Cell<bool>,
     cached: RefCell<Option<PBlock>>,
+    offset: ModelRc<f32>,
 }
 
 impl Part {
     fn new(block: usize, rows: Range<usize>) -> Self {
-        Self { block, rows, loaded: Cell::new(false), cached: RefCell::default() }
+        Self { block, rows, cached: RefCell::default(), offset: ModelRc::from(Rc::new(VecModel::from(vec![0.0]))) }
     }
 }
 
@@ -236,6 +248,9 @@ impl Part {
 struct PageBlocks {
     data: RefCell<Option<Rc<PageData>>>,
     parts: Vec<Part>,
+    loaded: RefCell<BTreeSet<usize>>,
+    last_part: RefCell<Option<(usize, Instant)>>,
+    playing_track: RefCell<Option<(String, bool)>>,
     icons: Icons,
     scale: f32,
     notify: slint::ModelNotify,
@@ -245,7 +260,7 @@ impl PageBlocks {
     fn new(data: Option<Rc<PageData>>, icons: Icons) -> Self {
         let visible = data.as_ref().map(|d| d.visible()).unwrap_or_default();
         let parts = visible.iter().enumerate().flat_map(|(i, b)| parts_of(i, b)).collect();
-        Self { data: RefCell::new(data), parts, icons, scale: 1.0, notify: Default::default() }
+        Self { data: RefCell::new(data), parts, loaded: RefCell::default(), last_part: RefCell::default(), playing_track: RefCell::default(), icons, scale: 1.0, notify: Default::default() }
     }
 
     fn invalidate(&self, index: usize) {
@@ -269,7 +284,9 @@ impl Model for PageBlocks {
         if cached.is_none() {
             let data = self.data.borrow();
             let block = data.as_ref()?.visible_block(part.block)?;
-            *cached = Some(pblock(block, part.rows.clone(), &self.icons, self.scale));
+            let mut row = pblock(block, part.rows.clone(), &self.icons, self.scale);
+            row.offset = part.offset.clone();
+            *cached = Some(row);
         }
         cached.clone()
     }
@@ -317,6 +334,8 @@ struct St {
     /// Номер запроса поиска: устаревшие ответы не показываются.
     search_seq: u64,
     menu_track: Option<Track>,
+    credits_id: Option<String>,
+    pending_likes: BTreeSet<String>,
 }
 
 thread_local! {
@@ -325,6 +344,30 @@ thread_local! {
 
 fn with<R>(f: impl FnOnce(&mut St) -> R) -> Option<R> {
     ST.with(|s| s.borrow_mut().as_mut().map(f))
+}
+
+pub fn clear_session(ui: &App) {
+    ST.with(|slot| { slot.borrow_mut().take(); });
+    let pages = ui.global::<Pages>();
+    pages.set_shown(false);
+    pages.set_page(PPage::default());
+    pages.set_query("".into());
+    pages.set_menu_open(false);
+    pages.set_viewer_open(false);
+    pages.set_about_open(false);
+    IMAGES.with(|images| images.cancel_pending());
+}
+
+pub fn trim_memory() {
+    with(|s| {
+        s.cache.clear();
+        s.recent.clear();
+        s.updated.clear();
+        let hidden = s.stack.len().saturating_sub(1);
+        for entry in s.stack.iter_mut().take(hidden) {
+            entry.blocks = Rc::default();
+        }
+    });
 }
 
 pub fn start(ui: &App, api: Arc<Api>, player: Player) {
@@ -343,6 +386,8 @@ pub fn start(ui: &App, api: Arc<Api>, player: Player) {
             search_timer: slint::Timer::default(),
             search_seq: 0,
             menu_track: None,
+            credits_id: None,
+            pending_likes: BTreeSet::new(),
         })
     });
     // Сначала даём плееру начать загрузку. Картинки запрашиваются только при показе.
@@ -359,7 +404,22 @@ pub fn start(ui: &App, api: Arc<Api>, player: Player) {
     ui.on_tab_clicked(tab);
     let p = ui.global::<Pages>();
     p.on_back(back);
+    p.on_save_offset(|model, x| {
+        if model.row_count() == 1 { model.set_row_data(0, x); }
+    });
     p.on_open_search(|| push(Key::Search));
+    let keyboard_timer = slint::Timer::default();
+    let weak = ui.as_weak();
+    p.on_retry_keyboard(move || {
+        let weak = weak.clone();
+        keyboard_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(250), move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let pages = ui.global::<Pages>();
+            if pages.get_shown() && pages.get_page().search {
+                sys::retry_search_keyboard();
+            }
+        });
+    });
     p.on_card(|b, i| {
         let (b, first) = part(b);
         card(b, first + i as usize);
@@ -375,7 +435,7 @@ pub fn start(ui: &App, api: Arc<Api>, player: Player) {
     p.on_chip(|b, i| chip(part(b).0, i as usize));
     p.on_sort_picked(sort_picked);
     p.on_action(|b, n| action(part(b).0, n));
-    p.on_search_edited(|t| search_edited(t.to_string(), Duration::from_millis(450)));
+    p.on_search_edited(|t| search_edited(t.to_string(), Duration::from_millis(250)));
     p.on_search_submit(|t| search_edited(t.to_string(), Duration::ZERO));
     p.on_menu(|b, i| {
         let (b, first) = part(b);
@@ -473,7 +533,11 @@ impl St {
         }
         self.recent.retain(|k| k != key);
         self.recent.push(key.clone());
-        if self.recent.len() > 12 {
+        // Не держим десятки крупных плейлистов одновременно.
+        let mut bytes: usize = self.recent.iter().filter_map(|k| self.cache.get(k))
+            .map(|page| page.estimated_bytes()).sum();
+        while self.recent.len() > 12 || (bytes > 8 * 1024 * 1024 && self.recent.len() > 1) {
+            bytes = bytes.saturating_sub(self.cache.get(&self.recent[0]).map_or(0, |p| p.estimated_bytes()));
             self.cache.remove(&self.recent.remove(0));
         }
     }
@@ -482,8 +546,13 @@ impl St {
         let Some(ui) = self.ui.upgrade() else { return };
         if let Some(top) = self.stack.last_mut() {
             top.scroll = ui.global::<Pages>().get_scroll();
-            // Модели и картинки закрытой страницы соберутся заново при возврате.
-            top.blocks = Rc::default();
+            // В очереди могли остаться отменённые загрузки. Модель переиспользуем.
+            top.blocks.loaded.borrow_mut().clear();
+            top.blocks.last_part.replace(None);
+        }
+        let discard = self.stack.len().saturating_sub(2);
+        for older in self.stack.iter_mut().take(discard) {
+            older.blocks = Rc::default();
         }
         IMAGES.with(|images| images.cancel_pending());
         self.search_seq += 1;
@@ -497,7 +566,12 @@ impl St {
         if cached.is_some() {
             self.touch_cache(&key);
         }
-        self.stack.push(Entry { id, key: key.clone(), data: cached.clone(), error: String::new(), scroll: 0.0, blocks: Rc::default() });
+        let initial = cached.clone().or_else(|| {
+            (key == Key::Home).then(|| Rc::new(PageData {
+                has_search: true, ..PageData::new("Что послушать", vec![shortcuts()])
+            }))
+        });
+        self.stack.push(Entry { id, key: key.clone(), data: initial, error: String::new(), scroll: 0.0, blocks: Rc::default() });
         self.show();
         if cached.is_some() && !matches!(key, Key::Collection | Key::Likes | Key::LikedArtists | Key::Dislikes | Key::Playlists | Key::Playlist(..) | Key::Albums | Key::History) {
             return;
@@ -535,21 +609,18 @@ impl St {
     }
 
     fn loaded(&mut self, id: u64, key: Key, res: Result<PageData, String>) {
-        if res.is_ok() {
+        let res = res.map(Rc::new);
+        if let Ok(data) = &res {
+            self.cache.insert(key.clone(), data.clone());
             self.touch_cache(&key);
         }
         let active = self.stack.last().is_some_and(|top| top.id == id);
         let Some(e) = self.stack.iter_mut().find(|e| e.id == id) else {
-            if let Ok(d) = res {
-                self.cache.insert(key, Rc::new(d));
-            }
             return;
         };
         let scroll = self.ui.upgrade().map(|ui| ui.global::<Pages>().get_scroll()).unwrap_or_default();
         match res {
             Ok(d) => {
-                let d = Rc::new(d);
-                self.cache.insert(key, d.clone());
                 if e.key == Key::Search && self.ui.upgrade().is_some_and(|ui| !ui.global::<Pages>().get_query().trim().is_empty()) {
                     return;
                 }
@@ -562,7 +633,7 @@ impl St {
             }
             Err(err) => {
                 log(format!("страница {key:?}: {err}"));
-                if e.data.is_some() { return; }
+                if e.data.is_some() && e.key != Key::Home { return; }
                 e.error = format!("Не удалось загрузить: {err}");
             }
         }
@@ -589,9 +660,14 @@ impl St {
                 }
             }
         }
-        let mut blocks = PageBlocks::new(e.data.clone(), ui.get_icons());
-        blocks.scale = ui.window().scale_factor();
-        e.blocks = Rc::new(blocks);
+        let scale = ui.window().scale_factor();
+        let reusable = e.blocks.scale == scale && e.blocks.data.borrow().as_ref()
+            .zip(e.data.as_ref()).is_some_and(|(previous, current)| Rc::ptr_eq(previous, current));
+        if !reusable {
+            let mut blocks = PageBlocks::new(e.data.clone(), ui.get_icons());
+            blocks.scale = scale;
+            e.blocks = Rc::new(blocks);
+        }
         let d = e.data.as_ref();
         let track_count = match d.map(|d| d.head.as_slice()) {
             Some([head, list]) if matches!(head.kind, LIST_HEAD | PLAY) && list.kind == TRACKS
@@ -619,7 +695,17 @@ impl St {
     /// Играет ли открытая страница: на кнопке «Слушать» тогда пауза.
     fn sync_here(&self, now: &Shared) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let here = self.top().and_then(|e| e.data.as_ref()).is_some_and(|d| d.is_playing(now));
+        let here = self.top().is_some_and(|e| {
+            let (Some(d), Some(track)) = (&e.data, &now.track) else { return false };
+            if !matches!(d.entity, Entity::None) { return d.is_playing(now); }
+            let mut cached = e.blocks.playing_track.borrow_mut();
+            if let Some((id, playing)) = cached.as_ref() {
+                if id == &track.id { return *playing; }
+            }
+            let playing = d.is_playing(now);
+            *cached = Some((track.id.clone(), playing));
+            playing
+        });
         ui.global::<Pages>().set_here(here);
     }
 
@@ -639,16 +725,42 @@ impl St {
         let Some(e) = self.stack.last() else { return };
         let Some(p) = e.blocks.parts.get(shown) else { return };
         let Some(block) = e.data.as_ref().and_then(|d| d.visible_block(p.block)) else { return };
-        if p.loaded.get() { return; }
-        let keep = keep_parts(block.kind);
-        for (i, other) in e.blocks.parts.iter().enumerate() {
-            if i == 0 && matches!(block.kind, TRACKS | NUMBERED) { continue; }
-            if i.abs_diff(shown) > keep && other.loaded.replace(false) {
-                e.blocks.invalidate(i);
+        let mut ahead = Vec::new();
+        if matches!(block.kind, TRACKS | NUMBERED) {
+            let mut last = e.blocks.last_part.borrow_mut();
+            if last.is_none_or(|(index, _)| index != shown) {
+                let (previous, elapsed) = last.map(|(i, t)| (i, t.elapsed())).unwrap_or((shown, Duration::MAX));
+                *last = Some((shown, Instant::now()));
+                let count = if elapsed < Duration::from_millis(150) { 2 } else { 1 };
+                for step in 1..=count {
+                    let index = if shown >= previous { shown.checked_add(step) } else { shown.checked_sub(step) };
+                    if let Some(index) = index.filter(|&i| e.blocks.parts.get(i).is_some_and(|other| other.block == p.block)) {
+                        ahead.push(index);
+                    }
+                }
             }
         }
-        p.loaded.set(true);
-        load_block_images(&e.blocks, shown, block, p.rows.clone(), scale);
+        let evicted = {
+            let mut loaded = e.blocks.loaded.borrow_mut();
+            if loaded.contains(&shown) && ahead.is_empty() { return; }
+            let keep = keep_parts(block.kind);
+            let evicted: Vec<_> = loaded.iter().copied().filter(|&i| {
+                let pinned_header = i == 0 && matches!(block.kind, TRACKS | NUMBERED);
+                !pinned_header && i.abs_diff(shown) > keep
+            }).collect();
+            for index in &evicted {
+                loaded.remove(index);
+            }
+            evicted
+        };
+        for index in evicted {
+            e.blocks.invalidate(index);
+        }
+        for index in std::iter::once(shown).chain(ahead) {
+            if e.blocks.loaded.borrow_mut().insert(index) {
+                load_block_images(&e.blocks, index, block, e.blocks.parts[index].rows.clone(), scale);
+            }
+        }
     }
 
     fn block(&self, b: usize) -> Option<Block> {
@@ -685,7 +797,7 @@ impl St {
         e.blocks.data.replace(e.data.clone());
         for (shown, p) in e.blocks.parts.iter().enumerate().filter(|(_, p)| p.block == b) {
             e.blocks.invalidate(shown);
-            if p.loaded.get() {
+            if e.blocks.loaded.borrow().contains(&shown) {
                 load_block_images(&e.blocks, shown, block, p.rows.clone(), scale);
             }
         }
@@ -729,7 +841,19 @@ fn card(b: usize, i: usize) {
     }
 }
 
-/// Сменился трек или источник.
+pub fn refresh_artist(id: &str) {
+    with(|s| {
+        s.updated.remove(&Key::Collection);
+        if let Some(entry) = s.stack.last_mut().filter(|e| e.key == Key::Artist(id.to_owned())) {
+            if let Some(head) = entry.data.as_mut().map(Rc::make_mut).and_then(|d| d.head.first_mut()) {
+                head.liked = now::artist_liked(id);
+                head.disliked = now::artist_disliked(id);
+            }
+            s.rebuild_block(0);
+        }
+    });
+}
+
 pub fn source_changed(now: &Shared) {
     with(|s| s.sync_here(now));
 }
@@ -830,7 +954,10 @@ fn track(b: usize, i: usize) {
         }
         let (kind, id, title) = s.list_source();
         let title = if title.is_empty() { block.title.clone() } else { title };
-        s.play(block.tracks.as_ref().clone(), i, kind, id, title);
+        let player = s.player.clone();
+        let tracks = block.tracks;
+        if tracks.is_empty() { return; }
+        player.send(Cmd::PlayShared { source: Source::List { kind, id, title }, tracks, start: i });
     });
 }
 
@@ -850,8 +977,11 @@ fn menu(b: usize, i: usize) {
             IMAGES.with(|images| {
                 images.get(&api::pic(uri, px), px, move |img| {
                     if let Some(ui) = weak.upgrade() {
-                        row.cover = img.clone();
-                        ui.global::<Pages>().set_menu_track(row.clone());
+                        let pages = ui.global::<Pages>();
+                        if pages.get_menu_open() && pages.get_menu_track().id == row.id {
+                            row.cover = img.clone();
+                            pages.set_menu_track(row.clone());
+                        }
                     }
                 })
             });
@@ -893,7 +1023,10 @@ fn menu_action(n: i32) {
 
 /// Шторка «О треке»: шапка сразу, участники записи — когда придут.
 pub fn about(t: &Track) {
-    let Some((Some(ui), api)) = with(|s| (s.ui.upgrade(), s.api.clone())) else { return };
+    let Some((Some(ui), api)) = with(|s| {
+        s.credits_id = Some(t.id.clone());
+        (s.ui.upgrade(), s.api.clone())
+    }) else { return };
     let pages = ui.global::<Pages>();
     let title = if t.version.is_empty() { t.title.clone() } else { format!("{} ({})", t.title, t.version) };
     pages.set_about_title(title.into());
@@ -908,6 +1041,9 @@ pub fn about(t: &Track) {
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = crate::UI.get().and_then(|w| w.upgrade()) else { return };
             let pages = ui.global::<Pages>();
+            if !pages.get_about_open() || with(|s| Arc::ptr_eq(&api, &s.api) && s.credits_id.as_ref() == Some(&id)) != Some(true) {
+                return;
+            }
             match res {
                 Ok(credits) if credits.is_empty() => pages.set_about_status("Нет данных об участниках записи".into()),
                 Ok(credits) => {
@@ -977,6 +1113,25 @@ fn chip(b: usize, i: usize) {
             // Вкладки всей страницы: блоки ниже полосы меняются целиком.
             block.chip = i;
             d.tab = i;
+            if let Some(defs) = d.search_defs.get_mut(i).filter(|defs| !defs.is_empty()) {
+                let defs = defs.clone();
+                let (api, id, seq) = (s.api.clone(), e.id, s.search_seq);
+                std::thread::spawn(move || {
+                    let rows = load_blocks(&api, &defs);
+                    let _ = slint::invoke_from_event_loop(move || { with(|s| {
+                        if !Arc::ptr_eq(&s.api, &api) || s.search_seq != seq { return; }
+                        let Some(entry) = s.stack.last_mut().filter(|e| e.id == id) else { return };
+                        let Some(page) = entry.data.as_mut().map(Rc::make_mut) else { return };
+                        if let Some((_, blocks)) = page.tabs.get_mut(i) {
+                            if !rows.is_empty() { page.search_defs[i].clear(); }
+                            *blocks = rows;
+                            let active = page.tab == i;
+                            if let Some(data) = entry.data.clone() { s.cache.insert(Key::Search, data); }
+                            if active { s.show(); }
+                        }
+                    }); });
+                });
+            }
             s.show();
             return;
         }
@@ -1067,17 +1222,44 @@ fn action(b: usize, n: i32) {
                     _ => id.clone(),
                 };
                 let remove = block.liked;
+                let page = e.key.clone();
+                let pending = format!("{what}/{key}");
                 let (api, uid) = (s.api.clone(), now::uid());
+                if uid.is_empty() || !s.pending_likes.insert(pending.clone()) { return; }
                 std::thread::spawn(move || {
-                    if let Err(e) = api.like_entity(&uid, what, &key, remove) {
-                        log(format!("лайк: {e}"));
-                    }
+                    let result = api.like_entity(&uid, what, &key, remove);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with(|s| {
+                            if !Arc::ptr_eq(&api, &s.api) { return; }
+                            s.pending_likes.remove(&pending);
+                            s.updated.remove(&Key::Collection);
+                            let liked = if let Err(err) = result {
+                                log(format!("лайк: {err}"));
+                                crate::toast("Не удалось сохранить оценку");
+                                remove
+                            } else { !remove };
+                            for data in s.cache.get_mut(&page).into_iter().chain(
+                                s.stack.iter_mut().filter(|e| e.key == page).filter_map(|e| e.data.as_mut())
+                            ) {
+                                if let Some(head) = Rc::make_mut(data).head.first_mut() {
+                                    head.liked = liked;
+                                }
+                            }
+                            if s.top().is_some_and(|e| e.key == page) { s.rebuild_block(b); }
+                        });
+                    });
                 });
                 if let Some(e) = s.stack.last_mut() {
                     if let Some(bl) = e.data.as_mut().map(Rc::make_mut).and_then(|d| d.visible_mut(b)) {
                         bl.liked = !remove;
                     }
                 }
+                if let Some(e) = s.stack.last() {
+                    if let Some(data) = &e.data {
+                        s.cache.insert(e.key.clone(), data.clone());
+                    }
+                }
+                s.updated.remove(&Key::Collection);
                 s.rebuild_block(b);
             }
             (6, _) => {
@@ -1120,7 +1302,10 @@ fn search_edited(text: String, delay: Duration) {
                         }
                         let Some(e) = s.stack.last_mut().filter(|e| e.key == Key::Search) else { return };
                         match res {
-                            Ok(d) => e.data = Some(Rc::new(d)),
+                            Ok(d) => {
+                                e.data = Some(Rc::new(d));
+                                e.error.clear();
+                            }
                             Err(err) => e.error = format!("Поиск не удался: {err}"),
                         }
                         e.scroll = 0.0;
@@ -1229,6 +1414,7 @@ fn pblock(b: &Block, rows: Range<usize>, icons: &Icons, scale: f32) -> PBlock {
     }
     let chips: Vec<SharedString> = b.tabs.iter().map(|t| SharedString::from(t.0.as_str())).collect();
     PBlock {
+        offset: ModelRc::default(),
         kind: b.kind,
         title: if first == 0 { b.title.clone().into() } else { SharedString::default() },
         subtitle: b.subtitle.clone().into(),
@@ -1427,23 +1613,28 @@ fn skeleton(api: &Api, id: &str) -> Result<(Vec<landing::BlockDef>, SkeletonTabs
 
 /// Все блоки грузятся параллельно, порядок — как в скелете.
 fn load_blocks(api: &Api, defs: &[landing::BlockDef]) -> Vec<Block> {
-    std::thread::scope(|sc| {
-        let handles: Vec<_> = defs
-            .iter()
-            .map(|d| {
-                sc.spawn(move || {
-                    let uri = d.uri.as_deref()?;
-                    let v = api.get_raw(uri).map_err(|e| log(format!("блок {}: {e}", d.kind))).ok()?;
-                    let b = landing_block(&d.kind, &d.title, d.more, uri, landing::parse_block(&d.kind, &v));
-                    if b.is_empty() {
-                        log(format!("пустой блок {} {uri}: {}", d.kind, v.to_string().chars().take(1500).collect::<String>()));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut rows = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..defs.len().min(4)).map(|_| scope.spawn(|| {
+            let mut rows = Vec::new();
+            loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(d) = defs.get(index) else { break };
+                let Some(uri) = d.uri.as_deref() else { continue };
+                match api.get_raw(uri) {
+                    Ok(value) => {
+                        let block = landing_block(&d.kind, &d.title, d.more, uri, landing::parse_block(&d.kind, &value));
+                        if block.kind != 0 && !block.is_empty() { rows.push((index, block)); }
                     }
-                    Some(b)
-                })
-            })
-            .collect();
-        handles.into_iter().filter_map(|h| h.join().ok().flatten()).filter(|b| !b.is_empty() && b.kind != 0).collect()
-    })
+                    Err(e) => log(format!("блок {}: {e}", d.kind)),
+                }
+            }
+            rows
+        })).collect();
+        workers.into_iter().flat_map(|job| job.join().unwrap_or_default()).collect::<Vec<_>>()
+    });
+    rows.sort_unstable_by_key(|(index, _)| *index);
+    rows.into_iter().map(|(_, block)| block).collect()
 }
 
 fn shortcut(title: &str, icon: &str, target: &str, bg: [u8; 3], fg: [u8; 3]) -> LCard {
@@ -1462,21 +1653,25 @@ fn parallel<A: Send, B>(first: impl FnOnce() -> A + Send, second: impl FnOnce() 
     })
 }
 
+fn shortcuts() -> Block {
+    Block::cards(
+        SHORTCUTS,
+        "",
+        vec![
+            shortcut("Тренды", "chart", "landing:main:1", [0xff, 0x2d, 0x7a], [0xff, 0x8a, 0x3d]),
+            shortcut("Книги", "book", "landing:non_music:0", [0x2b, 0x8c, 0xff], [0x7a, 0xd3, 0xff]),
+            shortcut("Детям", "kids", "landing:kids:0", [0xff, 0x8a, 0x00], [0xff, 0xd0, 0x3d]),
+            shortcut("Подкасты", "podcast", "landing:non_music:1", [0x1f, 0xb5, 0x4a], [0x9b, 0xe8, 0x5a]),
+        ],
+    )
+}
+
 fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String> {
     let mut d = match key {
         Key::Home => {
             let (_, tabs) = skeleton(api, "main")?;
             let defs = tabs.into_iter().next().map(|t| t.1).unwrap_or_default();
-            let mut head = vec![Block::cards(
-                SHORTCUTS,
-                "",
-                vec![
-                    shortcut("Тренды", "chart", "landing:main:1", [0xff, 0x2d, 0x7a], [0xff, 0x8a, 0x3d]),
-                    shortcut("Книги", "book", "landing:non_music:0", [0x2b, 0x8c, 0xff], [0x7a, 0xd3, 0xff]),
-                    shortcut("Детям", "kids", "landing:kids:0", [0xff, 0x8a, 0x00], [0xff, 0xd0, 0x3d]),
-                    shortcut("Подкасты", "podcast", "landing:non_music:1", [0x1f, 0xb5, 0x4a], [0x9b, 0xe8, 0x5a]),
-                ],
-            )];
+            let mut head = vec![shortcuts()];
             head.extend(load_blocks(api, &defs));
             PageData { has_search: true, ..PageData::new("Что послушать", head) }
         }
@@ -1512,7 +1707,15 @@ fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String> {
             let mut d = PageData::new("", vec![Block::cards(SUGGEST, "", suggest)]);
             let titles: Vec<(String, Vec<LCard>)> = tabs.iter().map(|t| (t.0.clone(), Vec::new())).collect();
             d.head.push(Block { tabs: titles, ..Block::new(CHIPS, "") });
-            d.tabs = tabs.iter().map(|(t, defs)| (t.clone(), load_blocks(api, defs))).collect();
+            for (index, (title, defs)) in tabs.into_iter().enumerate() {
+                if index == 0 {
+                    d.tabs.push((title, load_blocks(api, &defs)));
+                    d.search_defs.push(Vec::new());
+                } else {
+                    d.tabs.push((title, Vec::new()));
+                    d.search_defs.push(defs);
+                }
+            }
             d
         }
         Key::Results(q) => search(api, q)?,

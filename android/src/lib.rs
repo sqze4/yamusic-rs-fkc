@@ -28,6 +28,7 @@ use yamusic_core::player::{After, Cmd, ListKind, Player, Repeat, Shared, Source,
 
 slint::include_modules!();
 
+static BACKGROUND: AtomicBool = AtomicBool::new(false);
 static UI: std::sync::OnceLock<slint::Weak<App>> = std::sync::OnceLock::new();
 
 /// Короткое сообщение над мини-плеером, с любого потока.
@@ -87,11 +88,21 @@ fn android_main(app: slint::android::AndroidApp) {
     }
 }
 
-/// Приложение скрыто или системе не хватает памяти: обложки скачаются заново, когда понадобятся,
-/// а освобождённое аллокатор сразу отдаёт системе.
+/// При нехватке памяти освобождаем кеш обложек.
 fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
     use slint::android::android_activity::{MainEvent, PollEvent};
-    if let PollEvent::Main(MainEvent::Stop | MainEvent::LowMemory) = event {
+    match event {
+        PollEvent::Main(MainEvent::Stop) => BACKGROUND.store(true, Ordering::Relaxed),
+        PollEvent::Main(MainEvent::Resume { .. }) => {
+            BACKGROUND.store(false, Ordering::Relaxed);
+            if let Some(ui) = UI.get().and_then(|weak| weak.upgrade()) {
+                ui.invoke_refresh();
+            }
+        }
+        _ => {}
+    }
+    if let PollEvent::Main(MainEvent::LowMemory) = event {
+        pages::trim_memory();
         IMAGES.with(|i| i.clear());
         // M_PURGE_ALL у scudo, Android 12+. На старых версиях вызов просто ничего не делает.
         const M_PURGE_ALL: i32 = -104;
@@ -106,31 +117,29 @@ fn run() -> Result<(), slint::PlatformError> {
     let ui = App::new()?;
     let _ = UI.set(ui.as_weak());
     if let Some(top) = sys::status_bar_height() {
-        ui.global::<T>().set_top(top);
+        ui.global::<T>().set_status_height(top);
     }
     let shader = match original::Apk::open_installed() {
         Some(mut apk) => {
             original::register_fonts(&mut apk);
             // В другой версии оригинала иконку могут переименовать: тогда берём её из веб-версии.
-            let mut sprite = None;
+            let mut missing = false;
             set_icons(&ui, load_icons(|name| {
-                apk.icon(name).and_then(|svg| slint::Image::load_from_svg_data(svg.as_bytes()).ok()).or_else(|| {
-                    log(format!("иконки {name} нет в оригинале, берём с music.yandex.ru"));
-                    let sprite = sprite.get_or_insert_with(|| assets::Sprite::load(&mut assets::Source::open()));
-                    web_icon(sprite.as_ref()?, name)
-                })
+                let icon = apk.icon(name).and_then(|svg| slint::Image::load_from_svg_data(svg.as_bytes()).ok());
+                missing |= icon.is_none();
+                icon
             }));
-            original::wave_shader(&mut apk)
+            if missing { load_web_assets(&ui, false); }
+            original::wave_shader(apk)
         }
         None => {
             log("Яндекс Музыка не установлена: шрифты и иконки с music.yandex.ru, волна своя");
-            load_web_assets(&ui);
+            load_web_assets(&ui, true);
             // Свой фон: три мягких пятна из палитры настроения кружат над заголовком.
             // Комментарии в .frag только латиницей: часть драйверов GLSL ES не берёт остальное.
             Some(include_str!("wave.frag").to_string())
         }
     };
-    profile::load_pictures(&ui);
 
     let wave: Rc<RefCell<Option<wave_gl::Wave>>> = Default::default();
     if let Some(src) = shader {
@@ -209,10 +218,11 @@ fn run() -> Result<(), slint::PlatformError> {
         let player = player.clone();
         let wave = wave.clone();
         let queue: Rc<RefCell<Arc<[Track]>>> = Default::default();
+        let sleep = sleep.clone();
         move || {
             if let Some(ui) = weak.upgrade() {
                 let state = player.state();
-                sync(&ui, &player, &state, &wave, &queue);
+                if !BACKGROUND.load(Ordering::Relaxed) { sync(&ui, &player, &state, &wave, &queue); }
                 tick_sleep(&ui, &player, &state, &sleep);
                 profile::sync_fkc(&ui);
             }
@@ -221,8 +231,25 @@ fn run() -> Result<(), slint::PlatformError> {
     ui.on_refresh(refresh.clone());
     ui.on_light_bars_changed(sys::set_light_bars);
     let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::Repeated, Duration::from_millis(200), refresh);
+    let weak = ui.as_weak();
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(200), move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if !BACKGROUND.load(Ordering::Relaxed) {
+            let (position, duration) = player.position_snapshot();
+            sync_position(&ui.global::<Now>(), position, duration);
+        }
+        if ui.global::<Now>().get_timer_on() || sleep.borrow().at.is_some() || sleep.borrow().after_track.is_some() {
+            tick_sleep(&ui, &player, &player.state(), &sleep);
+        }
+        profile::sync_fkc(&ui);
+    });
 
+    // Фон меняется медленнее жестов. Запрашиваем кадры волны независимо от прокрутки.
+    let weak = ui.as_weak();
+    ui.on_wave_frame(move || {
+        if BACKGROUND.load(Ordering::Relaxed) { return; }
+        if let Some(ui) = weak.upgrade() { ui.window().request_redraw(); }
+    });
     ui.run()
 }
 
@@ -258,6 +285,13 @@ fn logout(ui: &App, player: &Player) {
     c.token_expires = None;
     c.save();
     profile::clear(ui);
+    pages::clear_session(ui);
+    now::clear_session();
+    ui.global::<Now>().set_playlists(ModelRc::default());
+    ui.global::<Now>().set_artist_cards(ModelRc::default());
+    ui.global::<Now>().set_similar(ModelRc::default());
+    ui.set_wheel(ModelRc::default());
+    ui.global::<Now>().set_queue(ModelRc::default());
     ui.set_tab(0);
     ui.global::<Pages>().set_shown(false);
     start_login(ui, player.clone());
@@ -267,6 +301,7 @@ fn logout(ui: &App, player: &Player) {
 fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTimer>>) {
     let now = ui.global::<Now>();
     let p = player.clone();
+    now.on_format_time(|seconds| now::time(seconds).into());
     now.on_play_pause(move || p.send(Cmd::PlayPause));
     let p = player.clone();
     now.on_next(move || p.send(Cmd::Next));
@@ -286,7 +321,11 @@ fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTimer>>) {
     now.on_seek(move |f| {
         let s = p.state();
         if s.duration > 0.0 {
-            p.send(Cmd::Seek(f * s.duration));
+            if p.seek(f * s.duration).is_some() {
+                if let Some(ui) = UI.get().and_then(|weak| weak.upgrade()) {
+                    sync_position(&ui.global::<Now>(), f * s.duration, s.duration);
+                }
+            }
         }
     });
     let p = player.clone();
@@ -393,6 +432,7 @@ fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTimer>>) {
     });
     let (s, p) = (sleep.clone(), player.clone());
     now.on_start_timer(move |minutes, end_of_track| {
+        p.stop_after_track(end_of_track);
         *s.borrow_mut() = if end_of_track {
             SleepTimer { at: None, after_track: p.state().track.map(|t| t.id) }
         } else {
@@ -400,7 +440,11 @@ fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTimer>>) {
         };
     });
     let s = sleep.clone();
-    now.on_stop_timer(move || *s.borrow_mut() = SleepTimer::default());
+    let p = player.clone();
+    now.on_stop_timer(move || {
+        p.stop_after_track(false);
+        *s.borrow_mut() = SleepTimer::default();
+    });
 }
 
 /// Качество из настроек → пункт шторки. «Автоматическое» хранится как 3, на десктопе его нет.
@@ -425,7 +469,7 @@ fn tick_sleep(ui: &App, player: &Player, s: &Shared, sleep: &Rc<RefCell<SleepTim
     let now = ui.global::<Now>();
     let left = match (&t.at, &t.after_track) {
         (Some(at), _) => at.saturating_duration_since(Instant::now()).as_secs_f32(),
-        (None, Some(id)) if s.track.as_ref().is_some_and(|t| &t.id == id) => (s.duration - s.position).max(0.1),
+        (None, Some(id)) if s.stop_after_track && s.track.as_ref().is_some_and(|t| &t.id == id) => (s.duration - s.position).max(0.1),
         // Заиграл следующий трек: тот, на котором ставили таймер, доиграл.
         (None, Some(_)) => 0.0,
         (None, None) => {
@@ -434,7 +478,7 @@ fn tick_sleep(ui: &App, player: &Player, s: &Shared, sleep: &Rc<RefCell<SleepTim
         }
     };
     if left <= 0.0 {
-        if s.playing {
+        if t.at.is_some() && s.playing {
             player.send(Cmd::PlayPause);
         }
         *t = SleepTimer::default();
@@ -447,6 +491,8 @@ fn tick_sleep(ui: &App, player: &Player, s: &Shared, sleep: &Rc<RefCell<SleepTim
 fn sync(ui: &App, player: &Player, s: &Shared, wave: &RefCell<Option<wave_gl::Wave>>, queue: &RefCell<Arc<[Track]>>) {
     now::set_uid(&s.uid);
     now::track_changed(s.track.as_ref());
+    if ui.get_player_visible() { now::load_details(); }
+    now::sync_neighbors(ui, s);
     pages::source_changed(s);
     let now = ui.global::<Now>();
     now.set_track_id(s.track.as_ref().map(|t| t.id.as_str()).unwrap_or("").into());
@@ -456,12 +502,10 @@ fn sync(ui: &App, player: &Player, s: &Shared, wave: &RefCell<Option<wave_gl::Wa
         ui.set_started(true);
     }
     now.set_liked(s.track.as_ref().is_some_and(|t| player.is_liked(&t.id)));
-    now.set_progress(if s.duration > 0.0 { s.position / s.duration } else { 0.0 });
-    now.set_position_text(now::time(s.position).into());
+    sync_position(&now, s.position, s.duration);
     if s.duration > 0.0 {
         now.set_duration_text(now::time(s.duration).into());
     }
-    now.set_lyric(now::lyric_at(s.position));
     now.set_shuffle(s.shuffle);
     now.set_repeat(match s.repeat {
         Repeat::Off => 0,
@@ -491,7 +535,12 @@ fn sync(ui: &App, player: &Player, s: &Shared, wave: &RefCell<Option<wave_gl::Wa
     let status = s.error.as_ref().map(|(e, _)| e.as_str()).unwrap_or(status);
     now.set_status(status.into());
 
-    if !Arc::ptr_eq(&queue.borrow(), &s.upcoming) {
+    if !ui.get_queue_visible() {
+        if !queue.borrow().is_empty() {
+            *queue.borrow_mut() = Arc::default();
+            now.set_queue(ModelRc::default());
+        }
+    } else if !Arc::ptr_eq(&queue.borrow(), &s.upcoming) {
         set_queue(ui, &s.upcoming);
         *queue.borrow_mut() = s.upcoming.clone();
     }
@@ -500,14 +549,25 @@ fn sync(ui: &App, player: &Player, s: &Shared, wave: &RefCell<Option<wave_gl::Wa
     }
 }
 
+fn sync_position(now: &Now, position: f32, duration: f32) {
+    now.set_duration_seconds(duration);
+    now.set_progress(if duration > 0.0 { position / duration } else { 0.0 });
+    let text = now::time(position);
+    if now.get_position_text() != text.as_str() {
+        now.set_position_text(text.into());
+    }
+    now.set_lyric(now::lyric_at(position));
+}
+
 fn set_queue(ui: &App, tracks: &[Track]) {
     let model = Rc::new(VecModel::from(tracks.iter().map(now::track_row).collect::<Vec<_>>()));
     let px = (52.0 * ui.window().scale_factor()).round() as u32;
     IMAGES.with(|images| {
         for (i, t) in tracks.iter().enumerate() {
             let Some(uri) = &t.cover else { continue };
-            let m = model.clone();
+            let model = Rc::downgrade(&model);
             images.get(&api::pic(uri, px), px, move |img| {
+                let Some(m) = model.upgrade() else { return };
                 if let Some(mut row) = m.row_data(i) {
                     row.cover = img.clone();
                     m.set_row_data(i, row);
@@ -573,28 +633,38 @@ fn set_icons(ui: &App, icons: Icons) {
 }
 
 /// Те же файлы, что берёт десктоп без оригинала. Шрифта YS Display в веб-версии нет.
-fn load_web_assets(ui: &App) {
-    let mut src = assets::Source::open();
-    register_web_fonts(&mut src);
-    ui.global::<T>().set_display_font("YS Text".into());
-    let Some(sprite) = assets::Sprite::load(&mut src) else {
-        log("спрайт иконок music.yandex.ru не скачался");
-        return;
-    };
-    set_icons(ui, load_icons(|name| web_icon(&sprite, name)));
-}
-
-/// Зарегистрировать шрифты YS Text из веб-кэша в fontique.
-fn register_web_fonts(src: &mut assets::Source) {
-    use slint::fontique_012::fontique;
-    let mut collection = slint::fontique_012::shared_collection();
-    for name in assets::FONTS {
-        let Some(sfnt) = src.read(&format!("app/fonts/{name}.woff")).and_then(|w| assets::woff_to_sfnt(&w)) else {
-            log(format!("шрифт {name} не найден"));
-            continue;
-        };
-        collection.register_fonts(fontique::Blob::new(Arc::new(sfnt)), None);
-    }
+fn load_web_assets(ui: &App, fonts: bool) {
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let mut src = assets::Source::open();
+        let sprite = assets::Sprite::load(&mut src);
+        if let Some(sprite) = sprite {
+            let ui = weak.clone();
+            let mut original = if fonts { None } else { original::Apk::open_installed() };
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = ui.upgrade() else { return };
+                set_icons(&ui, load_icons(|name| {
+                    original.as_mut().and_then(|apk| apk.icon(name))
+                        .and_then(|svg| slint::Image::load_from_svg_data(svg.as_bytes()).ok())
+                        .or_else(|| web_icon(&sprite, name))
+                }));
+            });
+        }
+        if !fonts { return; }
+        let fonts: Vec<_> = assets::FONTS.iter().filter_map(|name| {
+            let bytes = src.read(&format!("app/fonts/{name}.woff"))?;
+            assets::woff_to_sfnt(&bytes)
+        }).collect();
+        let _ = slint::invoke_from_event_loop(move || {
+            use slint::fontique_012::fontique;
+            let Some(ui) = weak.upgrade() else { return };
+            let mut collection = slint::fontique_012::shared_collection();
+            for font in fonts {
+                collection.register_fonts(fontique::Blob::new(Arc::new(font)), None);
+            }
+            ui.global::<T>().set_display_font("YS Text".into());
+        });
+    });
 }
 
 /// Иконка по имени из оригинала: своя или из спрайта веб-версии.
@@ -748,7 +818,7 @@ fn install_wave(ui: &App, fragment: String, wave: Rc<RefCell<Option<wave_gl::Wav
                 let shift = (ui.get_wave_shift() * ui.window().scale_factor()).round() as i32;
                 let motion = if ui.get_wave_moving() { wave_gl::Motion::Moving } else { wave_gl::Motion::Still };
                 unsafe { w.draw(size.width, size.height, shift, motion) };
-                if w.animating() || motion == wave_gl::Motion::Moving {
+                if w.animating() {
                     ui.window().request_redraw();
                 }
             }

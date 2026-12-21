@@ -1,6 +1,6 @@
 // Фон «Моей волны» рисует OpenGL под прозрачным окном.
 
-import { PlayerTouch, Icons, WheelCard, Row, ArtistCard, Now, Cover, MarqueeText, T } from "common.slint";
+import { PlayerTouch, Icons, WheelCard, Row, ArtistCard, Now, Cover, TrackTitle, T } from "common.slint";
 import { Player } from "player.slint";
 import { MenuSheet, QualitySheet, TimerSheet, TrackSheet, PickSheet, ArtistsSheet, AboutSheet, SortSheet } from "sheets.slint";
 import { Prof, ProfileScreens, AboutPage, LogoutSheet } from "profile.slint";
@@ -181,17 +181,35 @@ export component App inherits EdgeSwipeGuard {
 
     in property <Icons> icons;
     in property <bool> logged-in;
+    in-out property <length> mini-lift;
+    property <length> wave-lift;
+    property <float> visual-progress: Now.progress;
+    animate visual-progress { duration: Now.playing ? 180ms : 0ms; easing: linear; }
+    changed visual-progress => { Now.displayed-progress = self.visual-progress; }
+    out property <bool> player-visible: player.open;
+    out property <bool> queue-visible: player.open && player.queue-open;
+    changed player-visible => { if player-visible { root.refresh(); } }
+    changed queue-visible => { root.refresh(); }
 
-    property <bool> rail: root.width >= 600px && root.height >= 300px;
-    property <bool> wide-wave: root.width >= 540px && root.width > root.height;
+    property <length> side-inset: max(root.safe-area-insets.left, root.safe-area-insets.right);
+    property <length> usable-width: max(0px, root.width - 2 * root.side-inset);
+    function update-insets() {
+        T.inset-top = root.safe-area-insets.top;
+        T.inset-bottom = root.safe-area-insets.bottom;
+        T.inset-side = root.side-inset;
+    }
+    init => { root.update-insets(); }
+    changed safe-area-insets => { root.update-insets(); }
+    property <bool> rail: root.usable-width >= 600px && root.height >= 300px;
+    property <bool> wide-wave: root.usable-width >= 510px && root.usable-width > root.height;
     // Лёжа на планшете заголовок волны в левой колонке, и пятно встаёт над ним, а не посреди экрана.
     // Пятно движется только на экране волны: под страницами и плеером его не видно.
-    out property <bool> wave-moving: Prof.wave-motion && root.logged-in && !Pages.shown && !player.open;
+    out property <bool> wave-moving: Prof.wave-motion && root.logged-in && !Pages.shown && !player.open && !menu.open && !timer.open && !quality.open;
     // Светлый фон под системными панелями только у страниц: волна, плеер и вход тёмные.
     out property <bool> light-bars: !T.dark && root.logged-in && Pages.shown && !player.open && !Pages.viewer-open;
     callback light-bars-changed(bool);
     changed light-bars => { root.light-bars-changed(self.light-bars); }
-    out property <length> wave-shift: root.wide-wave ? root.rail-width + min(600px, (root.width - root.rail-width) * 0.52) / 2 - root.width / 2 : 0px;
+    out property <length> wave-shift: root.wide-wave ? root.rail-width + min(600px, (root.usable-width - root.rail-width) * 0.55) / 2 - root.width / 2 : 0px;
     property <length> rail-width: root.rail ? 88px : 0px;
     // Вкладки 64 dp и системная навигация под ними: полоска жестов или три кнопки (#96).
     property <length> nav-height: (root.rail ? 0px : 64px) + root.safe-area-insets.bottom;
@@ -211,6 +229,12 @@ export component App inherits EdgeSwipeGuard {
     callback retry-login();
     // Плеер что-то поменял: перечитать его состояние.
     callback refresh();
+    callback wave-frame();
+    Timer {
+        running: root.wave-moving;
+        interval: 32ms;
+        triggered => { root.wave-frame(); }
+    }
 
     // Шаг колеса волн: расстояние между центрами соседних карточек.
     out property <length> wheel-spacing: 131px;
@@ -229,32 +253,36 @@ export component App inherits EdgeSwipeGuard {
     }
 
     if root.logged-in: wave := Rectangle {
-        x: root.rail-width;
+        x: root.side-inset + root.rail-width;
         // Элемент без y Slint ставит по центру родителя (#256).
         y: 0;
-        width: root.width - self.x;
+        width: max(0px, root.width - self.x - root.side-inset);
         height: root.height - root.nav-height;
         visible: !Pages.shown;
         // Нижние карточки колеса не заходят на вкладки (#120).
         clip: true;
 
-        property <length> header-y: self.height < 680px ? 24px : T.top + 6px;
-        property <length> portrait-offset: root.rail && !root.wide-wave ? clamp((self.height - 850px) / 2, 0px, 180px) : 0px;
-        property <length> wheel-y: root.wide-wave ? max(76px, (self.height - 176px) / 2) : max(202px, min(576px + portrait-offset, self.height - 162px) - (root.rail ? 0px : 10px));
-        property <length> track-y: root.wide-wave ? min(450.3px, self.height - 68px) : min(450.3px + portrait-offset, wheel-y - 64px);
-        property <length> art-size: clamp(track-y - header-y - 106px, 48px, 96px);
+        property <length> header-y: T.top + (self.height < 680px ? 2px : 6px);
+        property <bool> short: !root.wide-wave && self.height - self.header-y < 356px;
+        property <length> wheel-y: root.wide-wave ? max(header-y + 48px, (self.height - 176px) / 2)
+            : short ? self.height - 88px : min(self.height - 130px, max(header-y + 236px, min(self.height * 0.76, self.height - 162px)));
+        property <length> track-y: root.wide-wave ? min(self.height * 0.78, self.height - 64px) : max(self.header-y + 48px, wheel-y - 64px);
+        property <length> art-size: clamp(track-y - header-y - 126px, 48px, 96px);
         property <length> play-y: track-y - art-size - 12px;
 
-        Rectangle {
+        stage := Rectangle {
+            property <length> margin: clamp((self.width - 288px) / 4, 8px, 32px);
+            property <length> flank: self.width < 340px ? 48px : 56px;
+            property <length> gutter: root.started ? margin + flank + 6px : margin;
             x: root.wide-wave ? 0px : (wave.width - self.width) / 2;
-            width: root.wide-wave ? min(600px, wave.width * 0.52) : min(560px, wave.width);
+            width: root.wide-wave ? min(600px, wave.width * 0.55) : min(560px, wave.width);
             height: wave.height;
             // Шапка: логотип по центру и поиск справа. Когда волна играет, вместо логотипа надпись.
-            if !root.started: Image {
+            if !root.started && wave.play-y >= wave.header-y + 44px: Image {
                 source: root.icons.logo;
                 x: (parent.width - self.width) / 2;
                 y: wave.header-y;
-                width: 187px;
+                width: min(187px, parent.width - 108px);
                 height: 44px;
                 colorize: #ff0;
             }
@@ -276,7 +304,7 @@ export component App inherits EdgeSwipeGuard {
                         font-weight: 500;
                         vertical-alignment: center;
                         overflow: elide;
-                        max-width: 240px;
+                        max-width: max(40px, min(240px, stage.width - 164px));
                     }
                     Rectangle {
                         width: 32px;
@@ -311,12 +339,15 @@ export component App inherits EdgeSwipeGuard {
             if !root.started: Text {
                 text: "Моя волна";
                 x: 0;
-                y: max(wave.header-y + 40px, wave.play-y - 100px);
+                y: wave.header-y + 44px;
+                height: max(0px, wave.play-y - self.y);
+                vertical-alignment: center;
+                visible: self.height >= 28px;
                 width: parent.width;
                 horizontal-alignment: center;
                 font-family: "YS Music Headline";
                 font-weight: 900;
-                font-size: clamp(parent.width / 6, 28px, 63px);
+                font-size: min(max(1px, self.height * 0.72), clamp(parent.width / 6, 28px, 63px));
                 color: #fff;
             }
 
@@ -363,12 +394,13 @@ export component App inherits EdgeSwipeGuard {
                     Text {
                         y: playing-wave.name-y;
                         width: parent.width;
-                        height: 64px;
+                        height: clamp(wave.play-y - self.y, 0px, 64px);
+                        visible: self.height >= 18px;
                         text: Now.artist;
                         color: #fff;
                         font-family: "YS Music Headline";
                         font-weight: 900;
-                        font-size: 56px * min(1, (parent.width - 32px) / max(1px, probe.preferred-width));
+                        font-size: min(max(1px, self.height * 0.85), 56px * min(1, (parent.width - 32px) / max(1px, probe.preferred-width)));
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
@@ -386,7 +418,7 @@ export component App inherits EdgeSwipeGuard {
                             image-fit: contain;
                         }
                     }
-                    Rectangle {
+                    if wave.play-y >= wave.header-y + 42px: Rectangle {
                         x: (parent.width - wave.art-size) / 2;
                         y: wave.play-y;
                         width: wave.art-size;
@@ -398,6 +430,7 @@ export component App inherits EdgeSwipeGuard {
                     }
                 }
                 card-touch := PlayerTouch {
+                    changed lift => { root.wave-lift = self.lift; }
                     y: wave.header-y + 48px;
                     width: parent.width;
                     height: max(0px, wave.track-y - self.y);
@@ -421,46 +454,36 @@ export component App inherits EdgeSwipeGuard {
 
             // Плашка трека. Во время игры слева кружок паузы, справа кружок лайка.
             Rectangle {
-                x: root.started ? 92.2px : 32px;
+                x: stage.gutter;
                 y: wave.track-y;
-                width: parent.width - (root.started ? 184.4px : 64px);
+                width: max(0px, stage.width - 2 * stage.gutter);
                 height: 56px;
                 border-radius: 28px;
                 clip: true;
                 background: #ffffff14;
                 Rectangle {
                     x: 0;
-                    width: parent.width * clamp(Now.progress, 0, 1);
+                    width: parent.width * clamp(Now.displayed-progress, 0, 1);
                     height: parent.height;
                     background: #ffffff14;
                 }
-                HorizontalLayout {
-                    x: (root.started ? 16px : 56px) + plate-swipe.shift;
-                    y: (parent.height - self.height) / 2;
-                    width: parent.width - 2 * (root.started ? 16px : 56px);
-                    height: 30px;
+                TrackTitle {
+                    property <length> pad: root.started ? 10px : 56px;
+                    x: self.pad + plate-swipe.shift;
+                    y: 0px;
+                    width: max(0px, parent.width - 2 * self.pad);
+                    height: parent.height;
                     opacity: plate-swipe.fade;
-                    alignment: center;
-                    spacing: 6px;
-                    MarqueeText {
-                        active: !Pages.shown && !player.open;
-                        width: min(parent.width - (Now.explicit ? 22px : 0px), self.natural-width);
-                        height: 30px;
-                        text: Now.title != "" ? Now.title : Now.status;
-                        text-color: #ffffff99;
-                        font-family: "YS Music Headline";
-                        font-weight: 700;
-                        font-size: 17px;
-                    }
-                    if Now.explicit: Image {
-                        y: (parent.height - self.height) / 2;
-                        width: 16px;
-                        height: 16px;
-                        source: root.icons.explicit;
-                        colorize: #ffffff99;
-                    }
+                    centered: true;
+                    active: !Pages.shown && !player.open;
+                    title: Now.title != "" ? Now.title : Now.status;
+                    ink: #ffffffdd;
+                    explicit: Now.explicit;
+                    badge: root.icons.explicit;
+                    size: stage.width < 340px ? 16px : 17px;
                 }
                 plate-swipe := PlayerTouch {
+                    changed lift => { root.wave-lift = self.lift; }
                     switch-tracks: true;
                     tapped => { player.open = true; }
                     open-player => { player.open = true; }
@@ -481,11 +504,11 @@ export component App inherits EdgeSwipeGuard {
                 }
             }
             if root.started: Rectangle {
-                x: 32px;
-                y: wave.track-y;
-                width: 56px;
-                height: 56px;
-                border-radius: 28px;
+                x: stage.margin;
+                y: wave.track-y + (56px - stage.flank) / 2;
+                width: stage.flank;
+                height: stage.flank;
+                border-radius: stage.flank / 2;
                 background: #ffffff14;
                 Image {
                     source: Now.playing ? root.icons.pause : root.icons.play;
@@ -498,11 +521,11 @@ export component App inherits EdgeSwipeGuard {
                 }
             }
             if root.started: Rectangle {
-                x: parent.width - 88px;
-                y: wave.track-y;
-                width: 56px;
-                height: 56px;
-                border-radius: 28px;
+                x: parent.width - stage.margin - stage.flank;
+                y: wave.track-y + (56px - stage.flank) / 2;
+                width: stage.flank;
+                height: stage.flank;
+                border-radius: stage.flank / 2;
                 background: #ffffff14;
                 Image {
                     source: Now.liked ? root.icons.liked : root.icons.like;
@@ -535,7 +558,7 @@ export component App inherits EdgeSwipeGuard {
 
         // Колесо волн: карточки стоят на дуге, средняя выше и крупнее.
         wheel-flick := Flickable {
-            x: root.wide-wave ? min(600px, wave.width * 0.52) : 0px;
+            x: root.wide-wave ? min(600px, wave.width * 0.55) : 0px;
             y: wave.wheel-y;
             width: wave.width - self.x;
             height: max(0px, wave.height - self.y);
@@ -642,33 +665,34 @@ export component App inherits EdgeSwipeGuard {
     }
 
     if root.logged-in && Pages.shown: PageView {
-        x: Pages.viewer-open ? 0px : root.rail-width;
-        width: root.width - self.x;
+        x: root.side-inset + (Pages.viewer-open ? 0px : root.rail-width);
+        width: max(0px, root.width - self.x - root.side-inset);
         height: root.height;
         icons: root.icons;
         bottom: root.page-bottom;
     }
 
     if root.logged-in && Pages.shown && Prof.screen > 0: ProfileScreens {
-        x: root.rail-width;
-        width: root.width - self.x;
+        x: root.side-inset + root.rail-width;
+        width: max(0px, root.width - self.x - root.side-inset);
         height: root.height;
         icons: root.icons;
         bottom: root.page-bottom;
     }
 
     if root.logged-in && Pages.shown && Now.has-track && !Pages.viewer-open: MiniPlayer {
-        x: root.rail-width + (root.width - root.rail-width - self.width) / 2;
+        changed lift => { root.mini-lift = self.lift; }
+        x: root.side-inset + root.rail-width + (root.usable-width - root.rail-width - self.width) / 2;
         y: root.height - root.nav-height - self.height;
-        width: min(root.width - root.rail-width - 24px, 680px);
+        width: min(root.usable-width - root.rail-width - 24px, 680px);
         icons: root.icons;
         open => { player.open = true; }
     }
 
     if root.logged-in && !Pages.viewer-open: nav := Rectangle {
-        x: 0;
+        x: root.side-inset;
         y: root.height - self.height;
-        width: root.rail ? root.rail-width : root.width;
+        width: root.rail ? root.rail-width : root.usable-width;
         height: root.rail ? root.height : root.nav-height;
         background: Pages.shown ? (root.rail ? T.card : T.bg) : (root.rail ? #00000052 : transparent);
         if root.rail: Rectangle {
@@ -697,11 +721,13 @@ export component App inherits EdgeSwipeGuard {
     }
 
     // Плеер, листнутый до верха, тянут пальцем вниз, чтобы свернуть.
+    property <duration> collapsing-at;
     player-swipe := SwipeGestureHandler {
+        changed swiping => { if self.swiping { root.collapsing-at = animation-tick(); } }
         enabled: player.open;
         handle-swipe-down: player.at-top;
         swiped => {
-            if self.current-position.y - self.pressed-position.y > 120px {
+            if self.current-position.y - self.pressed-position.y > (animation-tick() - root.collapsing-at < 180ms ? 48px : 120px) {
                 player.open = false;
             }
         }
@@ -709,7 +735,8 @@ export component App inherits EdgeSwipeGuard {
         player := Player {
             width: root.width;
             height: root.height;
-            dragging: player-swipe.swiping;
+            dragging: player-swipe.swiping || (!self.open && self.lift > 0px);
+            lift: Pages.shown ? root.mini-lift : root.wave-lift;
             drag: player-swipe.swiping ? max(0px, player-swipe.current-position.y - player-swipe.pressed-position.y) : 0px;
             open-menu => { menu.open = true; }
             open-timer => { timer.open = true; }

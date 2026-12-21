@@ -68,7 +68,21 @@ fn move_to(file: &Path, dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let dst = dir.join(file.file_name().ok_or("пустое имя файла")?);
     if std::fs::rename(file, &dst).is_err() {
-        std::fs::copy(file, &dst).map_err(|e| e.to_string())?;
+        // Android разрешает создание аудиофайлов в Music только с подходящим расширением.
+        let ext = dst.extension().and_then(|e| e.to_str()).ok_or("Нет расширения")?;
+        let temp = dir.join(format!("yamusic-{}-pending.{ext}", std::process::id()));
+        let mut output = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|e| e.to_string())?;
+        let copied = (|| -> std::io::Result<()> {
+            let mut input = std::fs::File::open(file)?;
+            std::io::copy(&mut input, &mut output)?;
+            output.sync_all()?;
+            drop(output);
+            std::fs::rename(&temp, &dst)
+        })();
+        if let Err(e) = copied {
+            let _ = std::fs::remove_file(temp);
+            return Err(e.to_string());
+        }
         let _ = std::fs::remove_file(file);
     }
     Ok(dst)

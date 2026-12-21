@@ -11,6 +11,45 @@ use std::sync::Arc;
 use yamusic_core::api::{self, Api, Playlist, SyncLine, Track};
 use yamusic_core::config::log;
 
+// Для сведений о текущем треке достаточно трёх исполнителей задач.
+// При смене трека очередь очищается, уже начатые ответы проверяются по поколению.
+type DetailJob = Box<dyn FnOnce() + Send>;
+type DetailQueue = (std::sync::Mutex<std::collections::VecDeque<DetailJob>>, std::sync::Condvar);
+
+fn detail_queue() -> &'static DetailQueue {
+    static QUEUE: std::sync::OnceLock<DetailQueue> = std::sync::OnceLock::new();
+    QUEUE.get_or_init(|| {
+        for _ in 0..3 {
+            std::thread::spawn(|| loop {
+                let (queue, ready) = detail_queue();
+                let mut tasks = queue.lock().unwrap();
+                while tasks.is_empty() { tasks = ready.wait(tasks).unwrap(); }
+                let task = tasks.pop_front();
+                drop(tasks);
+                if let Some(task) = task { task(); }
+            });
+        }
+        Default::default()
+    })
+}
+
+fn enqueue_detail(job: impl FnOnce() + Send + 'static) {
+    let (queue, ready) = detail_queue();
+    queue.lock().unwrap().push_back(Box::new(job));
+    ready.notify_one();
+}
+
+static DETAIL_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn cancel_details() {
+    DETAIL_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    detail_queue().0.lock().unwrap().clear();
+}
+
+fn revision() -> u64 {
+    DETAIL_REVISION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 struct State {
     ui: slint::Weak<App>,
     api: Arc<Api>,
@@ -18,7 +57,12 @@ struct State {
     uid: String,
     track: Option<Track>,
     synced: Vec<SyncLine>,
+    neighbor_urls: [Option<String>; 2],
+    details_started: bool,
+    details_timer: slint::Timer,
+    artist_cache: Arc<std::sync::Mutex<std::collections::HashMap<String, (api::Artist, Option<u64>)>>>,
     artists: Vec<String>,
+    pending_artists: HashSet<String>,
     liked_artists: HashSet<String>,
     disliked_artists: HashSet<String>,
     similar: Vec<Track>,
@@ -44,7 +88,7 @@ fn set_pic(now: &Now, pic: Pic, img: Image) {
         Pic::Cover => now.set_cover(img),
         Pic::CoverBig => now.set_cover_big(img),
         Pic::Avatar => now.set_avatar(img),
-        Pic::Cutout => now.set_cutout(fade_bottom(&img)),
+        Pic::Cutout => now.set_cutout(img),
     }
 }
 
@@ -53,10 +97,10 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
 }
 
 /// Ответ из фонового потока: применить, только если трек всё ещё тот же.
-fn deliver<T: Send + 'static>(id: String, res: api::Res<T>, what: &'static str, f: impl FnOnce(&mut State, &App, T) + Send + 'static) {
+fn deliver<T: Send + 'static>(generation: u64, api: Arc<Api>, id: String, res: api::Res<T>, what: &'static str, f: impl FnOnce(&mut State, &App, T) + Send + 'static) {
     let _ = slint::invoke_from_event_loop(move || {
         with(|s| match res {
-            Ok(v) if s.track.as_ref().is_some_and(|t| t.id == id) => {
+            Ok(v) if generation == revision() && Arc::ptr_eq(&s.api, &api) && s.track.as_ref().is_some_and(|t| t.id == id) => {
                 if let Some(ui) = s.ui.upgrade() {
                     f(s, &ui, v);
                 }
@@ -65,6 +109,12 @@ fn deliver<T: Send + 'static>(id: String, res: api::Res<T>, what: &'static str, 
             Err(e) => log(format!("{what}: {e}")),
         });
     });
+}
+
+pub fn clear_session() {
+    cancel_details();
+    NOW.with(|s| s.borrow_mut().take());
+    PLAYING.with(|p| p.borrow_mut().clear());
 }
 
 pub fn start(ui: &App, api: Arc<Api>, images: Images) {
@@ -76,7 +126,12 @@ pub fn start(ui: &App, api: Arc<Api>, images: Images) {
             uid: String::new(),
             track: None,
             synced: Vec::new(),
+            neighbor_urls: Default::default(),
+            details_started: false,
+            details_timer: slint::Timer::default(),
+            artist_cache: Default::default(),
             artists: Vec::new(),
+            pending_artists: HashSet::new(),
             liked_artists: HashSet::new(),
             disliked_artists: HashSet::new(),
             similar: Vec::new(),
@@ -99,6 +154,7 @@ pub fn set_uid(uid: &str) {
             let disliked = api.disliked_artists(&uid);
             let _ = slint::invoke_from_event_loop(move || {
                 with(|s| {
+                    if !Arc::ptr_eq(&s.api, &api) || s.uid != uid { return; }
                     match liked {
                         Ok(a) => {
                             s.liked_artists = a.into_iter().map(|a| a.id).collect();
@@ -122,6 +178,7 @@ fn load_playlists(s: &State) {
         let res = api.playlists(&uid);
         let _ = slint::invoke_from_event_loop(move || {
             with(|s| match res {
+                _ if !Arc::ptr_eq(&s.api, &api) || s.uid != uid => return,
                 Ok(list) => s.set_playlists(list),
                 Err(e) => log(format!("плейлисты: {e}")),
             });
@@ -135,8 +192,11 @@ pub fn track_changed(track: Option<&Track>) {
         if s.track.as_ref().map(|t| &t.id) == track.map(|t| &t.id) {
             return;
         }
+        cancel_details();
         s.track = track.cloned();
         PLAYING.with(|p| *p.borrow_mut() = track.map(|t| t.id.clone()).unwrap_or_default());
+        s.details_started = false;
+        s.details_timer.stop();
         s.synced.clear();
         s.artists.clear();
         s.similar.clear();
@@ -172,21 +232,100 @@ pub fn track_changed(track: Option<&Track>) {
             s.images.get(&api::pic(uri, size), size, move |img| {
                 let Some(ui) = weak.upgrade() else { return };
                 if PLAYING.with(|p| *p.borrow() == id) {
+                    if let Pic::Cutout = pic {
+                        if let Some(buf) = img.to_rgba8() {
+                            std::thread::spawn(move || {
+                                let pixels = fade_bottom(buf);
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if PLAYING.with(|p| *p.borrow() == id) {
+                                        if let Some(ui) = weak.upgrade() {
+                                            ui.global::<Now>().set_cutout(Image::from_rgba8(pixels));
+                                        }
+                                    }
+                                });
+                            });
+                            return;
+                        }
+                    }
                     set_pic(&ui.global::<Now>(), pic, img.clone());
                 }
             });
         };
         let first = t.artist_list.first();
         image(s, t.cover.as_ref(), px(96.0), Pic::Cover);
-        image(s, t.cover.as_ref(), px(355.0), Pic::CoverBig);
         image(s, first.and_then(|a| a.cover.as_ref()), px(52.0), Pic::Avatar);
         image(s, first.and_then(|a| a.cutout.as_ref()), px(355.0), Pic::Cutout);
 
+    });
+}
+
+pub fn sync_neighbors(ui: &App, state: &yamusic_core::player::Shared) {
+    with(|s| {
+        let covers = if ui.get_player_visible() {
+            [state.previous_cover.as_ref(), state.upcoming.first().and_then(|t| t.cover.as_ref())]
+        } else {
+            [None, None]
+        };
+        let now = ui.global::<Now>();
+        for (i, cover) in covers.into_iter().enumerate() {
+            if s.neighbor_urls[i].as_ref() == cover { continue; }
+            s.neighbor_urls[i] = cover.cloned();
+            if i == 0 { now.set_previous_cover(Image::default()); } else { now.set_next_cover(Image::default()); }
+            let Some(uri) = cover else { continue };
+            let weak = ui.as_weak();
+            let url = uri.clone();
+            let session = Arc::downgrade(&s.api);
+            let px = (96.0 * ui.window().scale_factor()).round() as u32;
+            s.images.get(&api::pic(uri, px), px, move |img| {
+                let img = img.clone();
+                slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                    let Some(ui) = weak.upgrade() else { return };
+                    with(|s| {
+                        if !session.ptr_eq(&Arc::downgrade(&s.api)) || s.neighbor_urls[i].as_ref() != Some(&url) { return; }
+                        let now = ui.global::<Now>();
+                        if i == 0 { now.set_previous_cover(img); } else { now.set_next_cover(img); }
+                    });
+                });
+            });
+        }
+    });
+}
+
+pub fn load_details() {
+    with(|s| {
+        if s.details_started { return; }
+        let Some(t) = s.track.as_ref() else { return };
+        let Some(ui) = s.ui.upgrade() else { return };
+        s.details_started = true;
+        if let Some(uri) = &t.cover {
+            let px = (355.0 * ui.window().scale_factor()).round() as u32;
+            let (weak, id) = (s.ui.clone(), t.id.clone());
+            s.images.get(&api::pic(uri, px), px, move |img| {
+                if PLAYING.with(|p| *p.borrow() == id) {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.global::<Now>().set_cover_big(img.clone());
+                    }
+                }
+            });
+        }
+        // Быстрые свайпы не должны запускать сетевые запросы для каждого промежуточного трека.
+        s.details_timer.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(180), fetch_details);
+    });
+}
+
+fn fetch_details() {
+    with(|s| {
+        if !s.ui.upgrade().is_some_and(|ui| ui.get_player_visible()) {
+            s.details_started = false;
+            return;
+        }
+        let Some(t) = s.track.as_ref() else { return };
+        let generation = revision();
         if t.lyrics {
             let (api, id) = (s.api.clone(), t.id.clone());
-            std::thread::spawn(move || {
+            enqueue_detail(move || {
                 let res = api.lyrics(&id);
-                deliver(id, res, "текст песни", |s, ui, l| {
+                deliver(generation, api, id, res, "текст песни", |s, ui, l| {
                     let lines: Vec<slint::SharedString> = if l.synced.is_empty() {
                         l.text.iter().map(|x| x.as_str().into()).collect()
                     } else {
@@ -203,23 +342,33 @@ pub fn track_changed(track: Option<&Track>) {
         let artists: Vec<String> = t.artist_list.iter().map(|a| a.id.clone()).filter(|id| !id.is_empty()).take(4).collect();
         if !artists.is_empty() {
             let (api, id) = (s.api.clone(), t.id.clone());
-            std::thread::spawn(move || {
-                let res: api::Res<Vec<_>> = Ok(artists.iter().filter_map(|a| api.artist_brief(a).ok()).collect());
-                deliver(id, res, "исполнители трека", |s, ui, list| s.set_artists(ui, list));
+            let cache = s.artist_cache.clone();
+            enqueue_detail(move || {
+                let res: api::Res<Vec<_>> = Ok(artists.iter().filter_map(|a| {
+                    if revision() != generation { return None; }
+                    if let Some(hit) = cache.lock().ok()?.get(a).cloned() { return Some(hit); }
+                    let data = api.artist_brief(a).ok()?;
+                    if let Ok(mut entries) = cache.lock() {
+                        if entries.len() >= 96 { entries.clear(); }
+                        entries.insert(a.clone(), data.clone());
+                    }
+                    Some(data)
+                }).collect());
+                deliver(generation, api, id, res, "исполнители трека", |s, ui, list| s.set_artists(ui, list));
             });
         }
 
         let (api, id) = (s.api.clone(), t.id.clone());
-        std::thread::spawn(move || {
+        enqueue_detail(move || {
             let res = api.similar_tracks(&id);
-            deliver(id, res, "похожие треки", |s, ui, list| s.set_similar(ui, list));
+            deliver(generation, api, id, res, "похожие треки", |s, ui, list| s.set_similar(ui, list));
         });
     });
 }
 
 /// Номер строки, которая поётся на секунде `pos`; -1 — текст без времени.
 pub fn lyric_at(pos: f32) -> i32 {
-    with(|s| s.synced.iter().rposition(|l| l.from <= pos + 0.2).map_or(if s.synced.is_empty() { -1 } else { 0 }, |i| i as i32)).unwrap_or(-1)
+    with(|s| if s.synced.is_empty() { -1 } else { s.synced.partition_point(|l| l.from <= pos + 0.2).saturating_sub(1) as i32 }).unwrap_or(-1)
 }
 
 pub fn api() -> Option<Arc<Api>> {
@@ -270,49 +419,56 @@ pub fn toggle_artist_like(i: usize) {
 
 /// Лайк исполнителя по id; возвращает, лайкнут ли он теперь.
 pub fn toggle_artist(id: &str) -> bool {
-    with(|s| {
-        let id = id.to_string();
-        let remove = !s.liked_artists.insert(id.clone());
-        if remove {
-            s.liked_artists.remove(&id);
-        } else {
-            s.disliked_artists.remove(&id);
-        }
-        refresh_liked(s);
-        let (api, uid) = (s.api.clone(), s.uid.clone());
-        std::thread::spawn(move || {
-            if let Err(e) = api.like_entity(&uid, "artists", &id, remove) {
-                log(format!("лайк исполнителя: {e}"));
-            }
-        });
-        !remove
-    })
-    .unwrap_or(false)
+    change_artist(id, false)
 }
 
 pub fn artist_disliked(id: &str) -> bool {
     with(|s| s.disliked_artists.contains(id)).unwrap_or(false)
 }
 
-/// Дизлайк исполнителя по id; возвращает, стоит ли он теперь. Дизлайк снимает лайк.
 pub fn toggle_artist_dislike(id: &str) -> bool {
+    change_artist(id, true)
+}
+
+fn change_artist(id: &str, dislike: bool) -> bool {
     with(|s| {
-        let id = id.to_string();
-        let remove = !s.disliked_artists.insert(id.clone());
-        if remove {
-            s.disliked_artists.remove(&id);
-        } else if s.liked_artists.remove(&id) {
-            refresh_liked(s);
-        }
+        let liked = s.liked_artists.contains(id);
+        let disliked = s.disliked_artists.contains(id);
+        let remove = if dislike { disliked } else { liked };
+        if s.uid.is_empty() || !s.pending_artists.insert(id.into()) { return remove; }
+        let id = id.to_owned();
+        set_reaction(s, &id, !dislike && !remove, dislike && !remove);
         let (api, uid) = (s.api.clone(), s.uid.clone());
         std::thread::spawn(move || {
-            if let Err(e) = api.dislike_artist(&uid, &id, remove) {
-                log(format!("дизлайк исполнителя: {e}"));
-            }
+            let result = if dislike {
+                api.dislike_artist(&uid, &id, remove)
+            } else {
+                api.like_entity(&uid, "artists", &id, remove)
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                let applied = with(|s| {
+                    if !Arc::ptr_eq(&s.api, &api) || s.uid != uid { return false; }
+                    s.pending_artists.remove(&id);
+                    if let Err(e) = result {
+                        log(format!("реакция на исполнителя: {e}"));
+                        set_reaction(s, &id, liked, disliked);
+                        crate::toast("Не удалось сохранить оценку исполнителя");
+                    }
+                    true
+                });
+                if applied == Some(true) { crate::pages::refresh_artist(&id); }
+            });
         });
         !remove
-    })
-    .unwrap_or(false)
+    }).unwrap_or(false)
+}
+
+fn set_reaction(s: &mut State, id: &str, liked: bool, disliked: bool) {
+    s.liked_artists.remove(id);
+    s.disliked_artists.remove(id);
+    if liked { s.liked_artists.insert(id.into()); }
+    if disliked { s.disliked_artists.insert(id.into()); }
+    refresh_liked(s);
 }
 
 fn refresh_liked(s: &State) {
@@ -392,8 +548,7 @@ pub fn track_row(t: &Track) -> Row {
 }
 
 /// Фото исполнителя тает книзу, к плашке трека, как у оригинала.
-fn fade_bottom(img: &Image) -> Image {
-    let Some(mut buf): Option<SharedPixelBuffer<Rgba8Pixel>> = img.to_rgba8() else { return img.clone() };
+fn fade_bottom(mut buf: SharedPixelBuffer<Rgba8Pixel>) -> SharedPixelBuffer<Rgba8Pixel> {
     let (w, h) = (buf.width() as usize, buf.height() as usize);
     let pixels = buf.make_mut_slice();
     for y in h * 6 / 10..h {
@@ -403,7 +558,7 @@ fn fade_bottom(img: &Image) -> Image {
             p.a = (p.a as f32 * k) as u8;
         }
     }
-    Image::from_rgba8(buf)
+    buf
 }
 
 pub fn time(sec: f32) -> String {

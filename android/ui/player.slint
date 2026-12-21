@@ -1,7 +1,7 @@
 // Полный плеер, как в мобильном клиенте: обложка или текст, кнопки, исполнитель, похожие
-// треки, плейлисты, таймер и звук. Координаты в dp сняты с оригинала на экране 411 dp.
+// треки, плейлисты, таймер и звук. Размеры зависят от доступной области окна.
 
-import { PlayerTouch, Now, IconButton, SkipIcon, DeviceIcon, CollapseIcon, Cover, TrackRow, MarqueeText, T } from "common.slint";
+import { PlayerTouch, Now, IconButton, SkipIcon, DeviceIcon, CollapseIcon, Cover, TrackRow, TrackTitle, MarqueeText, T } from "common.slint";
 
 /// Кнопка 72×48 под плеером: повтор, текст, таймер, звук.
 component PillButton inherits Rectangle {
@@ -79,7 +79,7 @@ export component MiniPlayer inherits Rectangle {
     background: #ffffff1f;
     Rectangle {
         x: 0;
-        width: parent.width * clamp(Now.progress, 0, 1);
+        width: parent.width * clamp(Now.displayed-progress, 0, 1);
         background: #ffffff1a;
     }
     TouchArea {
@@ -92,15 +92,14 @@ export component MiniPlayer inherits Rectangle {
         height: 40px;
         source: Now.cover;
     }
-    Text {
+    MarqueeText {
         x: 56px;
-        y: 8.8px;
-        width: parent.width - 56px - 96px;
+        y: 4px;
+        height: 26px;
+        width: max(0px, parent.width - 152px);
         text: Now.title;
-        color: #fff;
-        font-size: 17px;
+        font-size: parent.width < 340px ? 15px : 17px;
         font-weight: 500;
-        overflow: elide;
     }
     Text {
         x: 56px;
@@ -133,6 +132,7 @@ export component Player inherits Rectangle {
     in-out property <bool> lyrics-full;
     in-out property <bool> queue-open;
     // Насколько плеер утянули вниз и тянут ли сейчас.
+    in property <length> lift;
     in property <length> drag;
     in property <bool> dragging;
     // Лента в самом верху: свайп вниз сворачивает плеер, а не листает.
@@ -147,18 +147,22 @@ export component Player inherits Rectangle {
     }
 
     // Ширина обложки и низ обложки: от него отсчитано всё, что ниже.
-    property <length> side: 28px;
-    property <bool> split: root.width >= 640px && root.width > root.height;
-    property <length> body-width: min(root.width, root.split ? 1040px : 600px);
-    property <length> w: root.body-width - 2 * root.side;
-    property <length> art-y: root.split ? 80px : 124px;
-    property <length> art-size: root.split ? min(420px, root.body-width * 0.42, max(144px, root.height - 104px)) : root.w;
+    property <length> usable: max(1px, root.width - 2 * T.inset-side);
+    property <bool> split: root.usable >= 560px && root.usable > root.height;
+    property <length> body-width: min(root.usable, root.split ? 1080px : 600px);
+    property <length> side: clamp(root.body-width * 0.06, 12px, 28px);
+    property <length> w: max(1px, root.body-width - 2 * root.side);
+    property <length> art-y: root.header-y + (root.split ? 52px : clamp(root.height * 0.08, 52px, 76px));
+    property <length> art-size: root.split
+        ? min(420px, root.body-width - root.side - 332px, max(144px, root.height - root.art-y - T.inset-bottom - 16px))
+        : min(root.w, max(144px, root.height - root.art-y - T.inset-bottom - 284px));
+    property <length> art-left: root.split ? root.side : (root.body-width - root.art-size) / 2;
     property <length> controls-y: root.split ? max(root.art-y, root.art-y + (root.art-size - 300px) / 2) : root.art-y + root.art-size;
     property <length> base: root.split ? max(root.controls-y, root.art-y + root.art-size - 298px) : root.controls-y;
-    property <length> header-y: root.split ? 20px : T.top;
+    property <length> header-y: max(4px, T.top);
     property <length> queue-y: root.header-y + 48px;
-    property <length> lyrics-width: min(root.width - 48px, 720px);
-    property <length> lyrics-y: root.split ? 76px : 112px;
+    property <length> lyrics-width: min(root.usable - 48px, 720px);
+    property <length> lyrics-y: root.header-y + 60px;
     property <length> card-y: root.base + 423px;
     property <length> card-h: root.split ? 340px : 422px;
     property <length> card-w: root.split ? 320px : root.w;
@@ -168,13 +172,14 @@ export component Player inherits Rectangle {
     // Плеер уехал вверх вместе с кнопками: внизу появляется плашка.
     property <bool> mini: flick.content-y < -(root.base + 210px);
 
-    y: root.open ? root.drag : root.height;
+    y: root.open ? root.drag : max(0px, root.height - root.lift);
     animate y {
         duration: root.dragging ? 0ms : 300ms;
         easing: ease-out;
     }
     visible: self.y < root.height - 1px;
     background: Now.bg;
+    animate background { duration: 250ms; }
     TouchArea { }
 
     flick := Flickable {
@@ -192,19 +197,36 @@ export component Player inherits Rectangle {
             // Обложку листают вбок: влево следующий трек, вправо предыдущий.
             if !Now.lyrics-mode || !Now.has-lyrics: flip := PlayerTouch {
                 switch-tracks: true;
-                x: root.side;
+                x: root.art-left;
                 y: root.art-y;
                 width: root.art-size;
                 height: root.art-size;
+                carousel: true;
+                if flip.shift < 0px && Now.next-cover.width > 0: Cover {
+                    x: flip.width + 12px + flip.shift;
+                    width: flip.width;
+                    height: flip.height;
+                    source: Now.next-cover;
+                    radius: 12px;
+                }
+                if flip.shift > 0px && Now.previous-cover.width > 0: Cover {
+                    x: -flip.width - 12px + flip.shift;
+                    width: flip.width;
+                    height: flip.height;
+                    source: Now.previous-cover;
+                    radius: 12px;
+                }
                 Cover {
                     x: flip.shift;
+                    width: flip.width;
+                    height: flip.height;
                     opacity: flip.fade;
-                    source: Now.cover-big;
+                    source: Now.cover-big.width > 0 ? Now.cover-big : Now.cover;
                     radius: 12px;
                 }
             }
             if Now.lyrics-mode && Now.has-lyrics: Rectangle {
-                x: root.side;
+                x: root.art-left;
                 y: root.art-y;
                 width: root.art-size;
                 height: root.art-size;
@@ -236,86 +258,67 @@ export component Player inherits Rectangle {
                 y: root.controls-y;
                 width: body.width - self.x;
                 height: 300px;
-                Cover {
-                    x: 28.2px;
-                    y: 24.2px;
-                    width: 52px;
-                    height: 52px;
-                    radius: 26px;
+                property <bool> compact: self.width < 380px;
+                property <length> margin: clamp((self.width - 300px) / 5, 6px, 24px);
+                property <length> avatar: self.width < 300px ? 0px : compact ? 40px : 52px;
+                property <length> text-left: self.margin + (self.avatar > 0px ? self.avatar + 10px : 4px);
+                property <length> text-width: max(0px, self.width - self.text-left - self.margin - 96px);
+                if controls.avatar > 0px: Cover {
+                    x: controls.margin;
+                    y: 50px - self.height / 2;
+                    width: controls.avatar;
+                    height: controls.avatar;
+                    radius: self.width / 2;
                     source: Now.avatar;
-                }
-                TouchArea {
-                    x: 28.2px;
-                    y: 24.2px;
-                    width: 52px;
-                    height: 52px;
-                    clicked => {
-                        root.open = false;
-                        Now.open-artist(-1);
+                    TouchArea {
+                        clicked => { root.open = false; Now.open-artist(-1); }
                     }
                 }
-                TouchArea {
-                    x: 92.2px;
-                    y: 25px;
-                    width: controls.width - 92.2px - 111.8px;
-                    height: 26px;
-                    clicked => {
-                        root.open = false;
-                        Now.open-album();
-                    }
-                }
-                TouchArea {
-                    x: 92.2px;
-                    y: 51px;
-                    width: controls.width - 92.2px - 111.8px;
-                    height: 24px;
-                    clicked => {
-                        root.open = false;
-                        Now.open-artist(-1);
-                    }
-                }
-                HorizontalLayout {
-                    x: 92.2px;
-                    y: 25px;
-                    width: controls.width - 92.2px - 111.8px;
-                    height: 30px;
-                    alignment: start;
-                    spacing: 6px;
-                    MarqueeText {
-                        active: root.open && !root.mini && !root.queue-open && !root.lyrics-full;
-                        width: min(parent.width - (Now.explicit ? 22px : 0px), self.natural-width);
-                        height: 30px;
-                        text: Now.version == "" ? Now.title : Now.title + " (" + Now.version + ")";
-                        text-color: #fff;
-                        font-size: 21px;
-                        font-weight: 700;
-                    }
-                    if Now.explicit: Image {
-                        y: 7px;
-                        width: 16px;
-                        height: 16px;
-                        source: Now.icons.explicit;
-                        colorize: #ffffffcc;
-                    }
+                TrackTitle {
+                    x: controls.text-left;
+                    y: 21px;
+                    width: controls.text-width;
+                    height: 31px;
+                    title: Now.version == "" ? Now.title : Now.title + " (" + Now.version + ")";
+                    size: controls.compact ? 18px : 21px;
+                    active: root.open && !root.mini && !root.queue-open && !root.lyrics-full;
+                    explicit: Now.explicit;
+                    badge: Now.icons.explicit;
                 }
                 Text {
-                    x: 92.2px;
-                    y: 51px;
-                    width: controls.width - 92.2px - 111.8px;
+                    x: controls.text-left;
+                    y: 52px;
+                    width: controls.text-width;
+                    height: 25px;
                     text: Now.artists;
-                    color: #ffffff80;
-                    font-size: 17px;
+                    color: #ffffffaa;
+                    font-size: controls.compact ? 15px : 17px;
+                    vertical-alignment: center;
                     overflow: elide;
                 }
+                TouchArea {
+                    x: controls.text-left;
+                    y: 16px;
+                    width: controls.text-width;
+                    height: 36px;
+                    clicked => { if Now.has-album { root.open = false; Now.open-album(); } }
+                }
+                TouchArea {
+                    x: controls.text-left;
+                    y: 52px;
+                    width: controls.text-width;
+                    height: 36px;
+                    clicked => { if Now.has-artist { root.open = false; Now.open-artist(-1); } }
+                }
                 IconButton {
-                    x: controls.width - 99.8px - 12px;
+                    x: controls.width - controls.margin - 96px;
                     y: 26.3px;
                     icon: Now.icons.share;
                     tint: #ffffffe6;
                     clicked => { Now.share(); }
                 }
                 IconButton {
-                    x: controls.width - 51.8px - 12px;
+                    x: controls.width - controls.margin - 48px;
                     y: 26.3px;
                     icon: Now.icons.more;
                     tint: #ffffffe6;
@@ -360,7 +363,7 @@ export component Player inherits Rectangle {
                 Text {
                     x: root.side;
                     y: 109.9px;
-                    text: Now.position-text;
+                    text: seek.pressed ? Now.format-time(seek.drag * Now.duration-seconds) : Now.position-text;
                     color: #ffffff80;
                     font-size: 14px;
                 }
@@ -373,14 +376,14 @@ export component Player inherits Rectangle {
                 }
 
                 IconButton {
-                    x: 16.8px;
+                    x: controls.margin;
                     y: 150.7px;
                     icon: Now.icons.dislike;
                     tint: #ffffffcc;
                     clicked => { Now.dislike(); }
                 }
                 TouchArea {
-                    x: controls.width / 2 - 83.8px - 12px;
+                    x: controls.width / 4 + controls.margin / 2 - 24px;
                     y: 150.7px;
                     width: 48px;
                     height: 48px;
@@ -408,7 +411,7 @@ export component Player inherits Rectangle {
                     }
                 }
                 next-track := TouchArea {
-                    x: controls.width / 2 + 60.2px - 12px;
+                    x: controls.width * 0.75 - controls.margin / 2 - 24px;
                     y: 150.7px;
                     width: 48px;
                     height: 48px;
@@ -424,7 +427,7 @@ export component Player inherits Rectangle {
                     }
                 }
                 IconButton {
-                    x: controls.width - 63.6px;
+                    x: controls.width - controls.margin - 48px;
                     y: 150.7px;
                     icon: Now.liked ? Now.icons.liked : Now.icons.like;
                     tint: Now.liked ? #ff0 : #ffffffcc;
@@ -626,7 +629,7 @@ export component Player inherits Rectangle {
             if Now.playlists.length > 0: TouchArea {
                 x: root.side;
                 y: root.playlists-y;
-                width: 280px;
+                width: min(280px, root.w);
                 height: 29.3px;
                 clicked => {
                     root.open = false;
@@ -665,9 +668,9 @@ export component Player inherits Rectangle {
                     source: row.cover;
                 }
                 Text {
-                    x: 120.4px;
+                    x: root.side + 92px;
                     y: 21px;
-                    width: 227px;
+                    width: max(0px, body.width - self.x - 68px);
                     text: row.title;
                     color: #fff;
                     font-size: 17px;
@@ -675,9 +678,9 @@ export component Player inherits Rectangle {
                     overflow: elide;
                 }
                 Text {
-                    x: 120.4px;
+                    x: root.side + 92px;
                     y: 43.1px;
-                    width: 227px;
+                    width: max(0px, body.width - self.x - 68px);
                     text: row.subtitle;
                     color: #ffffff80;
                     font-size: 14px;
@@ -710,6 +713,10 @@ export component Player inherits Rectangle {
     }
 
     if root.mini && !root.lyrics-full && !root.queue-open: MiniPlayer {
+        property <bool> entered;
+        init => { self.entered = true; }
+        opacity: self.entered ? 1 : 0;
+        animate opacity { duration: 150ms; }
         x: (root.width - self.width) / 2;
         y: root.height - 102.9px;
         width: min(root.width - 32px, 680px);
@@ -866,7 +873,8 @@ export component Player inherits Rectangle {
     }
     Text {
         y: root.header-y + 15px;
-        width: root.width;
+        width: max(0px, root.usable - 120px);
+        overflow: elide;
         text: Now.source;
         color: #ffffffe6;
         font-size: 14px;

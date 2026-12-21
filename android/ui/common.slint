@@ -88,6 +88,8 @@ export global Now {
     in property <bool> explicit;
     in property <image> cover;
     in property <image> cover-big;
+    in property <image> previous-cover;
+    in property <image> next-cover;
     in property <image> avatar;
     in property <image> cutout;
     in property <color> bg: #1f1f1f;
@@ -95,6 +97,9 @@ export global Now {
     in property <bool> loading;
     in property <bool> liked;
     in property <float> progress;
+    in-out property <float> displayed-progress;
+    in property <float> duration-seconds;
+    pure callback format-time(float) -> string;
     in property <string> position-text: "0:00";
     in property <string> duration-text: "0:00";
     in property <string> status;
@@ -158,8 +163,10 @@ export component IconButton inherits Rectangle {
         width: root.icon-size;
         height: root.icon-size;
         colorize: root.tint;
+        opacity: hit.pressed ? 0.58 : 1;
+        animate opacity { duration: hit.pressed ? 45ms : 130ms; }
     }
-    TouchArea {
+    hit := TouchArea {
         clicked => { root.clicked(); }
     }
 }
@@ -203,18 +210,54 @@ export component CollapseIcon inherits Path {
 export component PlayerTouch inherits TouchArea {
     in property <bool> switch-tracks;
     callback open-player();
+    property <duration> sample-at;
+    property <length> sample-x;
+    property <length> sample-y;
+    property <float> vx;
+    property <float> vy;
+    property <length> threshold: 40px;
+    property <bool> horizontal;
+    property <bool> vertical;
+    in property <bool> carousel;
+    out property <length> lift: self.pressed && !horizontal && -self.dy > abs(self.dx) * 1.25 ? max(0px, -self.dy - 6px) : 0px;
     out property <length> dx: self.mouse-x - self.pressed-x;
     out property <length> dy: self.mouse-y - self.pressed-y;
     // Ограничиваем сдвиг на длинном жесте. Отпущенную карточку плавно возвращаем.
-    out property <length> shift: self.pressed && root.switch-tracks && abs(dx) > abs(dy) * 1.25
-        ? dx / (1 + abs(dx) / max(1px, self.width)) : 0px;
-    animate shift { duration: self.pressed ? 0ms : 240ms; easing: ease-out; }
+    out property <length> shift: self.pressed && root.switch-tracks && horizontal
+        ? (carousel ? clamp(dx, -self.width, self.width) : dx / (1 + abs(dx) / max(1px, self.width))) : 0px;
+    animate shift { duration: self.pressed ? 0ms : 220ms; easing: cubic-bezier(0.18, 0.85, 0.35, 1); }
     out property <float> fade: 1 - min(0.55, abs(shift) / max(1px, self.width));
+    moved => {
+        if self.pressed {
+            if !horizontal && !vertical && max(abs(dx), abs(dy)) >= 10px {
+                horizontal = abs(dx) > abs(dy) * 1.15;
+                vertical = abs(dy) > abs(dx) * 1.15;
+            }
+            if animation-tick() - sample-at >= 12ms {
+                vx = ((dx - sample-x) / 1px) / ((animation-tick() - sample-at) / 1ms);
+                vy = ((dy - sample-y) / 1px) / ((animation-tick() - sample-at) / 1ms);
+                sample-at = animation-tick();
+                sample-x = dx;
+                sample-y = dy;
+            }
+        }
+    }
     pointer-event(e) => {
+        if e.kind == PointerEventKind.down {
+            sample-at = animation-tick();
+            sample-x = 0px;
+            sample-y = 0px;
+            vx = 0;
+            vy = 0;
+            vertical = false;
+            horizontal = false;
+        }
         if e.kind == PointerEventKind.up && Now.has-track {
-            if self.dy <= -40px && -self.dy > abs(self.dx) * 1.25 {
+            root.threshold = animation-tick() - sample-at < 90ms
+                && (abs(dx) > abs(dy) ? vx * (dx < 0px ? -1 : 1) : -vy) > 0.38 ? 18px : 40px;
+            if !horizontal && self.dy <= -threshold && -self.dy > abs(self.dx) * 1.25 {
                 root.open-player();
-            } else if root.switch-tracks && abs(self.dx) >= 40px && abs(self.dx) > abs(self.dy) * 1.25 {
+            } else if !vertical && root.switch-tracks && abs(self.dx) >= threshold && abs(self.dx) > abs(self.dy) * 1.25 {
                 if self.dx < 0px {
                     Now.next();
                 } else {
@@ -239,6 +282,8 @@ export component Cover inherits Rectangle {
         width: parent.width;
         height: parent.height;
         source: root.source;
+        opacity: self.source.width > 0 ? 1 : 0;
+        animate opacity { duration: self.source.width > 0 ? 100ms : 0ms; }
         image-fit: cover;
     }
 }
@@ -277,21 +322,57 @@ export component MarqueeText inherits Rectangle {
 
 }
 
+// Текст и маркировка всегда занимают одну строку с общей вертикальной осью.
+export component TrackTitle inherits Rectangle {
+    in property <string> title;
+    in property <bool> explicit;
+    in property <image> badge;
+    in property <bool> centered;
+    in property <bool> active: true;
+    in property <color> ink: #fff;
+    in property <length> size: 17px;
+    in property <string> family;
+    property <length> mark: root.explicit ? 20px : 0px;
+    property <length> available: max(0px, root.width - root.mark);
+    clip: true;
+    title-line := MarqueeText {
+        x: root.centered ? (root.available - self.width) / 2 : 0px;
+        y: 0px;
+        width: min(root.available, self.natural-width);
+        height: root.height;
+        active: root.active;
+        text: root.title;
+        text-color: root.ink;
+        font-family: root.family;
+        font-size: root.size;
+        font-weight: 700;
+    }
+    if root.explicit: Image {
+        x: title-line.x + title-line.width + 4px;
+        y: (root.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        source: root.badge;
+        colorize: root.ink;
+    }
+}
+
 /// Трек в списке: обложка 52, название, исполнители и «ещё».
 export component TrackRow inherits Rectangle {
     in property <Row> item;
     in property <color> fg: #fff;
     callback clicked();
     height: 64px;
+    property <length> edge: clamp(root.width * 0.055, 12px, 28px);
     Cover {
-        x: 28.2px;
+        x: root.edge;
         y: 6px;
         width: 52px;
         height: 52px;
         source: root.item.cover;
     }
     Text {
-        x: 92.6px;
+        x: root.edge + 64px;
         y: 12.8px;
         width: max(0px, root.width - self.x - 24px);
         text: root.item.title;
@@ -301,7 +382,7 @@ export component TrackRow inherits Rectangle {
         overflow: elide;
     }
     Text {
-        x: 92.6px;
+        x: root.edge + 64px;
         y: 34.9px;
         width: max(0px, root.width - self.x - 24px);
         text: root.item.subtitle;
@@ -323,17 +404,19 @@ export component Sheet inherits Rectangle {
     // Насколько шторку утянули пальцем вниз.
     property <length> drag: swipe.swiping ? max(0px, swipe.current-position.y - swipe.pressed-position.y) : 0px;
 
+    property <duration> swipe-start;
     swipe := SwipeGestureHandler {
+        changed swiping => { if self.swiping { root.swipe-start = animation-tick(); } }
         handle-swipe-down: root.open && list.content-y >= 0;
         swiped => {
-            if self.current-position.y - self.pressed-position.y > min(120px, panel.height / 4) {
+            if self.current-position.y - self.pressed-position.y > min(animation-tick() - root.swipe-start < 180ms ? 42px : 120px, panel.height / 4) {
                 root.open = false;
             }
         }
 
         Rectangle {
-            background: root.open ? #00000066 : #00000000;
-            animate background { duration: 250ms; }
+            background: root.open ? #000000.with-alpha(0.4 * (1 - clamp(root.drag / max(1px, panel.height), 0, 1))) : #00000000;
+            animate background { duration: swipe.swiping ? 0ms : 280ms; easing: ease-out; }
             TouchArea {
                 clicked => { root.open = false; }
             }
@@ -345,8 +428,8 @@ export component Sheet inherits Rectangle {
                 duration: swipe.swiping ? 0ms : 280ms;
                 easing: ease-out;
             }
-            width: min(root.width, 520px);
-            height: min(root.panel-height, max(0px, root.height - 24px));
+            width: min(max(0px, root.width - 2 * T.inset-side), 520px);
+            height: min(root.panel-height + T.inset-bottom, max(0px, root.height - T.top - 8px));
             background: root.panel-color;
             border-top-left-radius: 24px;
             border-top-right-radius: 24px;
@@ -354,8 +437,8 @@ export component Sheet inherits Rectangle {
             TouchArea { }
             list := Flickable {
                 content-width: self.width;
-                content-height: max(self.height, root.panel-height);
-                interactive: root.panel-height > self.height;
+                content-height: max(self.height, root.panel-height + T.inset-bottom);
+                interactive: root.panel-height + T.inset-bottom > self.height;
                 Rectangle {
                     x: 0;
                     y: 0;
@@ -415,7 +498,11 @@ export global T {
     in property <string> display-font: "YS Display";
     in property <bool> dark;
     // Высота статус-бара: окно лежит под ним.
-    in property <length> top: 52px;
+    in property <length> status-height: 24px;
+    in-out property <length> inset-top;
+    in-out property <length> inset-bottom;
+    in-out property <length> inset-side;
+    out property <length> top: inset-top > 0px ? inset-top : status-height;
     out property <color> bg: root.dark ? #000 : #fff;
     out property <color> fg: root.dark ? #fff : #000;
     out property <color> card: root.dark ? #141414 : #f5f5f5;

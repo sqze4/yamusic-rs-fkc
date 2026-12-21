@@ -34,7 +34,9 @@ pub fn start(ui: &App, api: Arc<Api>, images: Images) {
         let wheel = api.wheel(&[]);
         let _ = slint::invoke_from_event_loop(move || match wheel {
             Ok(items) => {
-                with_home(|h| h.set_wheel(items));
+                if crate::now::api().is_some_and(|active| Arc::ptr_eq(&active, &api)) {
+                    with_home(|h| h.set_wheel(items));
+                }
             }
             Err(e) => log(format!("колесо: {e}")),
         });

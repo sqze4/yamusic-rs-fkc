@@ -14,7 +14,7 @@ use yamusic_core::uncensored;
 use yamusic_core::update::{self, AppInfo};
 
 const APP: AppInfo<'static> = AppInfo {
-    name: env!("CARGO_PKG_NAME"),
+    name: "yamusic-rs-fkc",
     version: env!("CARGO_PKG_VERSION"),
     repository: env!("CARGO_PKG_REPOSITORY"),
 };
@@ -28,19 +28,26 @@ thread_local! {
 }
 
 /// Картинки тем из APK оригинала.
-pub fn load_pictures(ui: &App) {
-    let Some(mut apk) = original::Apk::open_density_split() else {
-        log("сплит с картинками оригинала не найден");
-        return;
-    };
-    let mut picture = |name: &str| {
-        let img = image::load_from_memory(&apk.raster(name)?).ok()?.into_rgba8();
-        Some(Image::from_rgba8(SharedPixelBuffer::clone_from_slice(img.as_raw(), img.width(), img.height())))
-    };
-    let p = ui.global::<Prof>();
-    p.set_theme_system(picture("system_theme").unwrap_or_default());
-    p.set_theme_light(picture("light_theme").unwrap_or_default());
-    p.set_theme_dark(picture("dark_theme").unwrap_or_default());
+fn load_pictures(ui: &App) {
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let Some(mut apk) = original::Apk::open_density_split() else {
+            log("сплит с картинками оригинала не найден");
+            return;
+        };
+        let pictures = ["system_theme", "light_theme", "dark_theme"].map(|name| {
+            let img = image::load_from_memory(&apk.raster(name)?).ok()?.into_rgba8();
+            Some(SharedPixelBuffer::clone_from_slice(img.as_raw(), img.width(), img.height()))
+        });
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let p = ui.global::<Prof>();
+            let [system, light, dark] = pictures.map(|img| img.map(Image::from_rgba8).unwrap_or_default());
+            p.set_theme_system(system);
+            p.set_theme_light(light);
+            p.set_theme_dark(dark);
+        });
+    });
 }
 
 /// Настройки из config.json в интерфейс и плеер, кнопки экранов настроек.
@@ -60,6 +67,15 @@ pub fn bind(ui: &App, player: &Player) {
     p.set_updates(c.check_updates);
     p.set_uncensored(c.uncensored);
     uncensored::set_enabled(c.uncensored);
+    let weak = ui.as_weak();
+    let pictures_requested = std::cell::Cell::new(false);
+    p.on_open_theme_previews(move || {
+        if let Some(ui) = weak.upgrade() {
+            if !pictures_requested.replace(true) {
+                load_pictures(&ui);
+            }
+        }
+    });
     p.on_refresh_fkc(uncensored::check_now);
     p.set_eq_on(c.eq_on);
     p.set_eq_preset(c.eq_preset.min(eq::PRESETS.len() - 1) as i32);
@@ -130,21 +146,30 @@ pub fn bind(ui: &App, player: &Player) {
     });
 
     let (weak, pl) = (ui.as_weak(), player.clone());
+    let eq_save = Rc::new(slint::Timer::default());
+    let timer = eq_save.clone();
+    let preamp = c.eq_preamp;
     p.on_eq_band(move |i, v| {
         let Some(ui) = weak.upgrade() else { return };
-        let mut c = Config::load();
-        let Some(g) = c.eq_gains.get_mut(i.max(0) as usize) else { return };
-        *g = (v * 2.0).round() / 2.0;
-        c.eq_preset = 0;
         let p = ui.global::<Prof>();
-        p.get_eq_gains().set_row_data(i as usize, *g);
+        let bands = p.get_eq_gains();
+        let value = (v * 2.0).round() / 2.0;
+        if !(0..10).contains(&i) || bands.row_data(i as usize) == Some(value) { return; }
+        bands.set_row_data(i as usize, value);
         p.set_eq_preset(0);
-        pl.eq.set(c.eq_on, c.eq_preamp, &c.eq_gains);
-        c.save();
+        let gains = std::array::from_fn(|i| bands.row_data(i).unwrap_or_default());
+        pl.eq.set(p.get_eq_on(), preamp, &gains);
+        timer.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(250), move || {
+            let mut config = Config::load();
+            config.eq_gains = gains;
+            config.eq_preset = 0;
+            config.save();
+        });
     });
 
     let (weak, pl) = (ui.as_weak(), player.clone());
     p.on_eq_pick(move |i| {
+        if i > 0 { eq_save.stop(); }
         let Some(ui) = weak.upgrade() else { return };
         let i = (i.max(0) as usize).min(eq::PRESETS.len() - 1);
         let mut c = Config::load();
@@ -190,6 +215,7 @@ pub fn start(ui: &App, api: Arc<Api>) {
         let less_ai = api.account_settings().ok().and_then(|v| v.get("aiContentReductionEnabled").and_then(|b| b.as_bool()));
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = weak.upgrade() else { return };
+            if !API.with(|current| current.borrow().as_ref().is_some_and(|a| Arc::ptr_eq(a, &api))) { return; }
             let p = ui.global::<Prof>();
             p.set_login(login.into());
             if let Some(on) = less_ai {
@@ -205,7 +231,9 @@ pub fn start(ui: &App, api: Arc<Api>) {
                         crate::IMAGES.with(|i| {
                             i.get(&url, 160, move |img| {
                                 if let Some(ui) = weak.upgrade() {
-                                    ui.global::<Prof>().set_avatar(img.clone());
+                                    if API.with(|current| current.borrow().as_ref().is_some_and(|a| Arc::ptr_eq(a, &api))) {
+                                        ui.global::<Prof>().set_avatar(img.clone());
+                                    }
                                 }
                             })
                         });

@@ -1,6 +1,6 @@
 // Шторки плеера на светлом фоне: меню трека, настройки звука, таймер сна.
 
-import { Now, Sheet, Cover, QualityOption, T } from "common.slint";
+import { Now, Sheet, Cover, MarqueeText, QualityOption, T } from "common.slint";
 import { Pages } from "pages.slint";
 
 component MenuItem inherits Rectangle {
@@ -74,15 +74,16 @@ export component TrackSheet inherits Sheet {
         radius: 8px;
         source: Pages.menu-track.cover;
     }
-    Text {
+    MarqueeText {
         x: 108px;
-        y: 55px;
+        y: 49px;
+        height: 33px;
+        active: root.open;
         width: parent.width - 124px;
         text: Pages.menu-track.title;
-        color: T.fg;
-        font-size: 22px;
+        text-color: T.fg;
+        font-size: parent.width < 360px ? 18px : 22px;
         font-weight: 700;
-        overflow: elide;
     }
     Text {
         x: 108px;
@@ -406,15 +407,16 @@ export component MenuSheet inherits Sheet {
         radius: 8px;
         source: Now.cover;
     }
-    Text {
+    MarqueeText {
         x: 108px;
-        y: 55px;
+        y: 49px;
+        height: 33px;
+        active: root.open;
         width: parent.width - (Now.has-album ? 148px : 124px);
         text: Now.title;
-        color: T.fg;
-        font-size: 22px;
+        text-color: T.fg;
+        font-size: parent.width < 360px ? 18px : 22px;
         font-weight: 700;
-        overflow: elide;
     }
     Text {
         x: 108px;

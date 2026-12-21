@@ -239,3 +239,17 @@ pub(crate) fn with_env<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::
     }
     res.ok()
 }
+
+/// Повторный запрос IME через системное окно после установки фокуса Slint.
+pub fn retry_search_keyboard() {
+    let result = with_env(|env, activity| {
+        let loader = env.call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+        let name = env.new_string("io.github.sqze4.yamusicfkc.SearchKeyboard")?;
+        let class = env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?.l()?;
+        env.call_static_method(JClass::from(class), "retry", "(Landroid/app/Activity;)V", &[JValue::Object(activity)])?;
+        Ok(())
+    });
+    if result.is_none() {
+        yamusic_core::config::log("Не удалось вызвать SearchKeyboard.retry");
+    }
+}

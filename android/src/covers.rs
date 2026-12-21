@@ -7,7 +7,24 @@ use std::rc::Rc;
 use yamusic_core::data::images::{Ask, Loader};
 
 /// Бюджет кэша обложек на телефоне.
-const BUDGET: usize = 48 << 20;
+fn budget() -> usize {
+    static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        let megabytes = crate::sys::with_env(|env, activity| {
+            let name = env.new_string("activity")?;
+            let manager = env.call_method(activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;",
+                &[jni::objects::JValue::Object(&name)])?.l()?;
+            env.call_method(manager, "getMemoryClass", "()I", &[])?.i()
+        }).unwrap_or(256);
+        ((megabytes / 5).clamp(16, 64) as usize) << 20
+    })
+}
+
+// Для одного URL используем ближайший больший размер декодирования.
+fn decode_size(px: u32) -> u32 {
+    [48, 64, 96, 128, 160, 192, 256, 320, 400, 512, 640, 800, 1000]
+        .into_iter().find(|&n| n >= px).unwrap_or(px)
+}
 
 // Миниатюры могут занимать больше резерва, пока есть свободное место.
 const THUMB_RESERVE: usize = 12 << 20;
@@ -72,7 +89,7 @@ impl Images {
     }
 
     pub fn cached(&self, url: &str, px: u32) -> Option<Image> {
-        self.lookup(&format!("{url}#{px}"))
+        self.lookup(&format!("{url}#{}", decode_size(px)))
     }
 
     fn lookup(&self, key: &str) -> Option<Image> {
@@ -93,6 +110,7 @@ impl Images {
         if url.trim_start_matches("https://").is_empty() {
             return;
         }
+        let px = decode_size(px);
         let key = format!("{url}#{px}");
         if let Some(image) = self.lookup(&key) {
             f(&image);
@@ -171,7 +189,7 @@ impl Images {
         }
         inner.bytes += bytes;
         inner.cache.insert(key, Entry { image: image.clone(), bytes, tick });
-        Self::evict(&mut inner, BUDGET);
+        Self::evict(&mut inner, budget());
         drop(inner);
         for w in waiters {
             w(&image);

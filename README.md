@@ -8,7 +8,7 @@
 
 ## Android 8.0 и новее (arm64-v8a)
 
-Скачайте [APK для Android](https://github.com/sqze4/yamusic-rs-fkc/releases/tag/v1.2.1-fkc.4).
+Скачайте [APK для Android](https://github.com/sqze4/yamusic-rs-fkc/releases/tag/v2.0.0).
 [Архивы Windows и Linux](https://github.com/sqze4/yamusic-rs-fkc/releases/tag/v1.2.1-fkc.1) выходят отдельно.
 Приложение «Музыка RS FKC»
 устанавливается отдельно от yamusic-rs. Войдите в аккаунт и откройте **Профиль → Настройки → Без цензуры**.
@@ -31,8 +31,8 @@ bash tools/apk.sh
 `ANDROID_KEY_ALIAS`. Для ротации добавьте `ANDROID_LINEAGE` и `ANDROID_NEXT_KEYSTORE` в base64,
 а также `ANDROID_NEXT_PASSWORD`. Новый ключ имеет имя `release`. Android 8 использует исходную подпись.
 Сборки веток и pull request используют временный ключ.
-Для публикации Android увеличьте versionCode, обновите versionName в манифесте и добавьте
-раздел в CHANGELOG.md. Тег должен совпадать с versionName с префиксом v, например `v1.2.1-fkc.4`.
+Для публикации Android задайте версию командой `python3 tools/android-version.py 2.0.1` и добавьте
+раздел в CHANGELOG.md. Тег должен совпадать с versionName с префиксом v, например `v2.0.1`.
 Для релизного тега нужны оба ключа и цепочка подписей.
 
 ## Запуск на компьютере

@@ -122,6 +122,8 @@ impl Engine {
         if self.crossfade.is_zero() || !self.loaded || self.paused || self.fading.is_some() || self.q.repeat == Repeat::One {
             return false;
         }
+        #[cfg(target_os = "android")]
+        if self.sh().stop_after_track { return false; }
         if self.current_buf.as_ref().is_some_and(|buf| !buf.done() || buf.error().is_some()) {
             return false;
         }

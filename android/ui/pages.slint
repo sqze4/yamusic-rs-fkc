@@ -1,7 +1,7 @@
 // Светлые страницы: каждая — список блоков, вид блока задаёт kind.
 
 import { ListView } from "std-widgets.slint";
-import { PlayerTouch, Icons, Now, Cover, T } from "common.slint";
+import { PlayerTouch, Icons, Now, Cover, MarqueeText, T } from "common.slint";
 import { Prof } from "profile.slint";
 
 export struct PCard {
@@ -30,6 +30,7 @@ export struct PRow {
 }
 
 export struct PBlock {
+    offset: [length],
     kind: int,
     title: string,
     subtitle: string,
@@ -79,7 +80,9 @@ export global Pages {
     // Кнопки шапок: блок и номер кнопки.
     callback action(int, int);
     callback back();
+    callback save-offset([length], length);
     callback open-search();
+    callback retry-keyboard();
     callback search-edited(string);
     callback search-submit(string);
 
@@ -191,6 +194,13 @@ component Heading inherits Rectangle {
 
 // Ряд карточек с прокруткой вбок.
 component CardsRow inherits Flickable {
+    in property <[length]> offset;
+    init => { if self.offset.length > 0 { self.content-x = self.offset[0]; } }
+    changed content-x => {
+        if self.offset.length > 0 {
+            Pages.save-offset(self.offset, clamp(self.content-x, min(0px, self.width - self.content-width), 0px));
+        }
+    }
     in property <[PCard]> cards;
     in property <length> size: 140px;
     in property <bool> round;
@@ -198,7 +208,11 @@ component CardsRow inherits Flickable {
     callback clicked(int);
     height: self.size + (self.center ? 54px : 58px);
     content-width: 16px + self.cards.length * (self.size + 12px) + 4px;
-    for c[i] in root.cards: Rectangle {
+    property <int> slots: max(1, ceil(self.width / (self.size + 12px)) + 4);
+    property <int> first: clamp(floor(-self.content-x / (self.size + 12px)) - 2, 0, max(0, self.cards.length - self.slots));
+    for slot in min(root.slots, root.cards.length): Rectangle {
+        property <int> i: slot + ceil((root.first - slot) / root.slots) * root.slots;
+        property <PCard> c: root.cards[i];
         x: 16px + i * (root.size + 12px);
         width: root.size;
         Cover {
@@ -277,34 +291,36 @@ component TrackLine inherits Rectangle {
         border-radius: 4px;
         background: #ffdb4d;
     }
-    HorizontalLayout {
-        x: root.left + 64px;
-        y: root.item.subtitle == "" ? 27px : 16px;
-        width: root.width - root.left - 64px - 48px;
-        height: 22px;
-        spacing: 4px;
-        alignment: start;
-        Text {
-            text: root.item.title;
-            color: T.fg;
-            font-size: 17px;
-            font-weight: 500;
-            overflow: elide;
-        }
-        if root.item.explicit: Image {
-            y: 3px;
-            width: 16px;
-            height: 16px;
-            source: root.icons.explicit;
-            colorize: T.fg.with-alpha(0.50);
-        }
+    property <length> text-x: root.left + 64px;
+    property <length> text-w: max(0px, self.width - text-x - 56px);
+    line := Text {
+        x: root.text-x;
+        y: (root.height - self.height - sub.height) / 2;
+        width: max(0px, root.text-w - (root.item.explicit ? 20px : 0px));
+        height: min(34px, max(23px, self.preferred-height));
+        vertical-alignment: center;
+        text: root.item.title;
+        color: T.fg;
+        font-size: root.width < 340px ? 16px : 17px;
+        font-weight: 500;
+        overflow: elide;
     }
-    Text {
-        x: root.left + 64px;
-        y: 40px;
-        width: root.width - root.left - 64px - 48px;
+    if root.item.explicit: Image {
+        x: line.x + min(line.width, line.preferred-width) + 4px;
+        y: line.y + (line.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        source: root.icons.explicit;
+        colorize: T.fg.with-alpha(0.50);
+    }
+    sub := Text {
+        x: root.text-x;
+        y: line.y + line.height;
+        width: root.text-w;
+        height: root.item.subtitle == "" ? 0px : min(28px, max(20px, self.preferred-height));
+        vertical-alignment: center;
         text: root.item.subtitle;
-        color: T.fg.with-alpha(0.50);
+        color: T.fg.with-alpha(0.55);
         font-size: 14px;
         overflow: elide;
     }
@@ -336,11 +352,11 @@ component RoundButton inherits Rectangle {
     width: 96px;
     height: 100px;
     Rectangle {
-        x: 16px;
-        width: 64px;
-        height: 64px;
+        x: (parent.width - self.width) / 2;
+        width: min(64px, max(0px, root.width - 6px));
+        height: self.width;
         y: 0;
-        border-radius: 32px;
+        border-radius: self.width / 2;
         background: root.fill;
         Image {
             width: 28px;
@@ -350,11 +366,14 @@ component RoundButton inherits Rectangle {
         }
     }
     Text {
-        y: 72px;
+        y: min(72px, root.width + 2px);
+        height: parent.height - self.y;
+        wrap: word-wrap;
+        overflow: elide;
         width: root.width;
         text: root.label;
         color: root.label-color;
-        font-size: 15px;
+        font-size: root.width < 90px ? 13px : 15px;
         font-weight: 500;
         horizontal-alignment: center;
     }
@@ -363,7 +382,7 @@ component RoundButton inherits Rectangle {
     }
 }
 
-// Шапка исполнителя: фото на всю ширину, имя, слушатели и три кнопки.
+// Шапка исполнителя: фото на всю ширину, имя, слушатели и кнопки.
 component ArtistHead inherits Rectangle {
     in property <PBlock> block;
     in property <Icons> icons;
@@ -389,7 +408,7 @@ component ArtistHead inherits Rectangle {
         color: #fff;
         font-family: "YS Music Headline";
         font-weight: 900;
-        font-size: 40px;
+        font-size: clamp(root.width * 0.1, 26px, 40px);
         horizontal-alignment: center;
         overflow: elide;
     }
@@ -418,17 +437,20 @@ component ArtistHead inherits Rectangle {
         alignment: center;
         spacing: 4px;
         RoundButton {
+            width: min(96px, max(0px, (root.width - 16px) / 4));
             icon: root.block.liked ? root.icons.liked : root.icons.like;
             tint: root.block.liked ? #ff0 : #fff;
             label: root.block.text;
             clicked => { root.action(0); }
         }
         RoundButton {
+            width: min(96px, max(0px, (root.width - 16px) / 4));
             icon: root.icons.trailer;
             label: "Трейлер";
             clicked => { root.action(1); }
         }
         RoundButton {
+            width: min(96px, max(0px, (root.width - 16px) / 4));
             icon: Pages.here && Now.playing ? root.icons.pause : root.icons.play;
             fill: #ff0;
             tint: #000;
@@ -436,6 +458,7 @@ component ArtistHead inherits Rectangle {
             clicked => { root.action(2); }
         }
         RoundButton {
+            width: min(96px, max(0px, (root.width - 16px) / 4));
             icon: root.icons.dislike;
             tint: root.block.disliked ? #ff0 : #fff;
             label: "Не нравится";
@@ -467,12 +490,12 @@ component AlbumHead inherits Rectangle {
         y: 344px;
         width: root.width - 32px;
         text: root.block.title;
+        overflow: elide;
         color: #fffbe6;
         font-family: T.display-font;
         font-weight: 800;
         font-size: 30px;
         horizontal-alignment: center;
-        overflow: elide;
     }
     HorizontalLayout {
         y: 388px;
@@ -486,7 +509,9 @@ component AlbumHead inherits Rectangle {
             source: root.block.cards[0].cover;
         }
         Text {
+            max-width: max(0px, root.width - 72px);
             text: root.block.subtitle;
+            overflow: elide;
             color: #fffbe6;
             font-size: 16px;
             font-weight: 500;
@@ -504,8 +529,9 @@ component AlbumHead inherits Rectangle {
         y: 428px;
         height: 100px;
         alignment: center;
-        spacing: 16px;
+        spacing: 6px;
         RoundButton {
+            width: min(96px, max(0px, (root.width - 16px) / 3));
             icon: root.icons.download;
             fill: #ffffff33;
             tint: #fffbe6;
@@ -514,6 +540,7 @@ component AlbumHead inherits Rectangle {
             clicked => { root.action(6); }
         }
         RoundButton {
+            width: min(96px, max(0px, (root.width - 16px) / 3));
             icon: root.block.liked ? root.icons.liked : root.icons.like;
             fill: #ffffff33;
             tint: #fffbe6;
@@ -522,6 +549,7 @@ component AlbumHead inherits Rectangle {
             clicked => { root.action(0); }
         }
         RoundButton {
+            width: min(96px, max(0px, (root.width - 16px) / 3));
             icon: Pages.here && Now.playing ? root.icons.pause : root.icons.play;
             fill: #ff0;
             tint: #000;
@@ -574,8 +602,9 @@ component ListHead inherits Rectangle {
         y: 326px;
         height: 100px;
         alignment: center;
-        spacing: 24px;
+        spacing: 6px;
         RoundButton {
+            width: min(96px, max(0px, (root.width - 16px) / 3));
             icon: root.block.liked ? root.icons.liked : root.icons.like;
             fill: T.card;
             tint: root.block.liked ? #f5c400 : T.fg;
@@ -584,6 +613,7 @@ component ListHead inherits Rectangle {
             clicked => { root.action(0); }
         }
         RoundButton {
+            width: min(96px, max(0px, (root.width - 16px) / 3));
             icon: Pages.here && Now.playing ? root.icons.pause : root.icons.play;
             fill: #ff0;
             tint: #000;
@@ -592,6 +622,7 @@ component ListHead inherits Rectangle {
             clicked => { root.action(2); }
         }
         RoundButton {
+            width: min(96px, max(0px, (root.width - 16px) / 3));
             icon: root.icons.share;
             fill: T.card;
             tint: T.fg;
@@ -810,6 +841,7 @@ component BlockView inherits Rectangle {
     }
 
     if root.kind == K.cards || root.kind == K.artists: CardsRow {
+        offset: root.block.offset;
         y: root.top;
         cards: root.block.cards;
         round: root.kind == K.artists;
@@ -817,6 +849,7 @@ component BlockView inherits Rectangle {
         clicked(i) => { Pages.card(root.index, i); }
     }
     if root.kind == K.mixes: CardsRow {
+        offset: root.block.offset;
         y: root.top;
         cards: root.block.cards;
         size: 96px;
@@ -1600,13 +1633,14 @@ component BlockView inherits Rectangle {
 export component MiniPlayer inherits Rectangle {
     in property <Icons> icons;
     callback open();
+    out property <length> lift: pan.lift;
     height: 60px;
     border-radius: 14px;
     clip: true;
     background: T.mini;
     Rectangle {
         x: 0;
-        width: parent.width * clamp(Now.progress, 0, 1);
+        width: parent.width * clamp(Now.displayed-progress, 0, 1);
         background: T.mini-fill;
     }
     Cover {
@@ -1616,26 +1650,30 @@ export component MiniPlayer inherits Rectangle {
         height: 44px;
         source: Now.cover;
     }
-    Text {
-        x: 66px;
-        y: 10px;
-        width: parent.width - 66px - 104px;
+    property <length> text-width: max(0px, self.width - 166px);
+    MarqueeText {
+        x: 62px;
+        y: 6px;
+        width: root.text-width;
+        height: 26px;
         text: Now.title;
-        color: T.fg;
-        font-size: 17px;
+        text-color: T.fg;
+        font-size: root.width < 340px ? 15px : 17px;
         font-weight: 500;
-        overflow: elide;
+        active: root.visible;
     }
     Text {
-        x: 66px;
+        x: 62px;
         y: 32px;
-        width: parent.width - 66px - 104px;
+        width: root.text-width;
+        height: 21px;
+        vertical-alignment: center;
         text: Now.artists;
-        color: T.fg.with-alpha(0.50);
+        color: T.fg.with-alpha(0.55);
         font-size: 14px;
         overflow: elide;
     }
-    PlayerTouch {
+    pan := PlayerTouch {
         tapped => { root.open(); }
         open-player => { root.open(); }
     }
@@ -1671,8 +1709,21 @@ export component PageView inherits Rectangle {
     in property <Icons> icons;
     in property <length> bottom: 160px;
     background: T.bg;
+    property <string> page-title: Pages.page.title;
+    property <length> slide: entering ? 8px : 0px;
+    animate slide { duration: root.entering ? 0ms : 150ms; easing: ease-out; }
+    property <bool> entering;
+    init => { root.entering = true; }
+    changed page-title => { root.entering = true; }
+    Timer {
+        running: root.entering;
+        interval: 16ms;
+        triggered => { root.entering = false; }
+    }
+    opacity: root.entering ? 0.88 : 1;
+    animate opacity { duration: root.entering ? 0ms : 120ms; }
     property <PPage> page: Pages.page;
-    property <length> bar-y: 44px;
+    property <length> bar-y: T.top;
     property <length> bar-h: 56px;
     TouchArea { }
 
@@ -1680,8 +1731,8 @@ export component PageView inherits Rectangle {
     // Для списка с одной шапкой все координаты известны. При прокрутке
     // переиспользуем строки по кругу, оставляя запас за краями экрана.
     if root.page.track-count > 0: tracks := Flickable {
-        y: root.list-y;
-        height: root.height - self.y;
+        y: root.list-y + root.slide;
+        height: root.height - root.list-y;
         content-y <=> Pages.scroll;
         content-width: self.width;
         content-height: header.height + root.page.track-count * 76px + root.bottom;
@@ -1716,8 +1767,8 @@ export component PageView inherits Rectangle {
         }
     }
     if root.page.track-count == 0: list := ListView {
-        y: root.list-y;
-        height: root.height - self.y;
+        y: root.list-y + root.slide;
+        height: root.height - root.list-y;
         content-y <=> Pages.scroll;
         mouse-drag-pan-enabled: true;
         for b[i] in root.page.blocks: Rectangle {
@@ -1757,7 +1808,7 @@ export component PageView inherits Rectangle {
 
     // Шапка: над фото исполнителя прозрачная, пока страницу не прокрутили.
     // Лёжа на планшете фото не выше трёх четвертей экрана.
-    property <length> artist-h: min(root.width * 1.39, 580px, root.height * 0.72);
+    property <length> artist-h: max(root.bar-y + root.bar-h + 204px, min(root.width * 1.39, 580px, root.height * 0.72));
     property <length> head-h: root.page.blocks.length > 0 && root.page.blocks[0].kind == K.album-head ? 532px : root.artist-h;
     property <bool> solid: !root.page.overlay || -Pages.scroll > root.head-h - root.bar-y - root.bar-h - 40px;
     Rectangle {
@@ -1879,8 +1930,11 @@ export component PageView inherits Rectangle {
                 }
                 reject
             }
-            TextInput {
-                init => { self.focus(); }
+            search-input := TextInput {
+                init => {
+                    self.focus();
+                    Pages.retry-keyboard();
+                }
                 width: parent.width;
                 height: parent.height;
                 text <=> Pages.query;
@@ -1890,6 +1944,16 @@ export component PageView inherits Rectangle {
                 single-line: true;
                 edited => { Pages.search-edited(self.text); }
                 accepted => { Pages.search-submit(self.text); }
+            }
+        }
+        // Пустое поле можно нажать повторно даже при сохранённом фокусе.
+        if Pages.query == "": TouchArea {
+            x: 48px;
+            width: parent.width - 64px;
+            height: parent.height;
+            clicked => {
+                search-input.focus();
+                Pages.retry-keyboard();
             }
         }
         if Pages.query == "": Text {

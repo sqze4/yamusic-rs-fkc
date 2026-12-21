@@ -243,6 +243,11 @@ impl Engine {
         s.volume = self.volume;
         s.repeat = self.q.repeat;
         s.shuffle = self.q.shuffle;
+        #[cfg(target_os = "android")]
+        {
+            s.previous_cover = self.q.history.iter().rev()
+                .find(|t| !t.explicit || crate::api::allow_explicit()).and_then(|t| t.cover.clone());
+        }
         s.upcoming = upcoming;
     }
 
@@ -311,6 +316,14 @@ impl Engine {
             return;
         }
         self.errors_in_row = 0;
+        #[cfg(target_os = "android")]
+        if { let mut state = self.sh(); std::mem::take(&mut state.stop_after_track) } {
+            self.end_current(None, true, "finish");
+            self.cmd(Cmd::PlayPause);
+            self.held_pos = Some(0.0);
+            self.sh().position = 0.0;
+            return;
+        }
         if self.q.repeat == Repeat::One && self.current_buf.is_some() {
             if let Some(l) = &mut self.wave.listen {
                 l.repeated = true;
@@ -480,6 +493,16 @@ impl Engine {
                 thread::spawn(move || {
                     let _ = tx.send(Msg::Account(api.account()));
                 });
+            }
+            #[cfg(target_os = "android")]
+            Cmd::PlayShared { source, tracks, start } => {
+                self.cmd(Cmd::PlayList {
+                    source,
+                    tracks: std::sync::Arc::unwrap_or_clone(tracks),
+                    start,
+                    after: crate::player::After::Wave(crate::player::Source::Wave),
+                });
+                self.cmd(Cmd::Resume);
             }
             Cmd::Logout => {
                 self.account_retry = None;

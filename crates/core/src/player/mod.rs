@@ -89,6 +89,9 @@ pub struct Shared {
     pub loading: bool,
     pub position: f32,
     pub(super) track_generation: u64,
+    pub stop_after_track: bool,
+    #[cfg(target_os = "android")]
+    pub previous_cover: Option<String>,
     pub(super) seek_request: u64,
     pub duration: f32,
     pub volume: f32,
@@ -112,6 +115,8 @@ pub enum Loudness {
 }
 
 pub enum Cmd {
+    #[cfg(target_os = "android")]
+    PlayShared { source: Source, tracks: Arc<Vec<Track>>, start: usize },
     Login(String),
     Logout,
     PlayPause,
@@ -257,6 +262,16 @@ impl Player {
         s.seek_request = request;
         s.position = seconds;
         Some(seconds)
+    }
+
+    pub fn stop_after_track(&self, enabled: bool) {
+        let mut state = self.shared.lock().unwrap();
+        state.stop_after_track = enabled && state.track.is_some();
+    }
+
+    pub fn position_snapshot(&self) -> (f32, f32) {
+        let state = self.shared.lock().unwrap();
+        (state.position, state.duration)
     }
 
     pub fn state(&self) -> Shared {

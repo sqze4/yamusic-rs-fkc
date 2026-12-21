@@ -62,6 +62,7 @@ impl Engine {
         self.feedback("trackStarted", Some(&t), None);
         {
             let mut s = self.sh();
+            s.stop_after_track = false;
             s.track_generation = self.gen;
             s.disliked = self.dislikes.lock().unwrap().contains(&t.id);
             s.track = Some(t.clone());

@@ -160,22 +160,29 @@ pub fn register_fonts(apk: &mut Apk) -> bool {
 /// Фрагментный шейдер «Моей волны» из байткода приложения. Строки dex хранятся как есть,
 /// поэтому шейдер ищется по своему тексту. Найденный кладётся в кэш, чтобы не разжимать
 /// мегабайты dex при каждом запуске.
-pub fn wave_shader(apk: &mut Apk) -> Option<String> {
+pub fn wave_shader(mut apk: Apk) -> Option<String> {
     let stamp = apk.entries.values().map(|e| e.size).sum::<u64>();
     let cached = crate::config::cache_dir().join(format!("wave-{stamp:x}.frag"));
     if let Ok(s) = std::fs::read_to_string(&cached) {
         return Some(s);
     }
+    // Первый запуск использует встроенный фон, пока готовится кеш оригинала.
+    std::thread::spawn(move || {
+        cache_shader(&mut apk, cached);
+    });
+    Some(include_str!("wave.frag").to_owned())
+}
+
+fn cache_shader(apk: &mut Apk, cached: std::path::PathBuf) {
     for name in apk.dex_names() {
         let Some(dex) = apk.read(&name) else { continue };
         if let Some(src) = find_shader(&dex) {
             let _ = std::fs::create_dir_all(crate::config::cache_dir());
             let _ = std::fs::write(&cached, &src);
-            return Some(src);
+            return;
         }
     }
     log("шейдер волны в приложении не найден");
-    None
 }
 
 /// Новый вариант шейдера (с vBlobsAlpha и градиентом фона) — его оригинал и включает.

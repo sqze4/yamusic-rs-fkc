@@ -54,6 +54,7 @@ pub fn start(player: Player) {
     std::thread::spawn(move || {
         let mut shown: Option<Shown> = None;
         let mut cover: (String, Option<Vec<u8>>) = Default::default();
+        let (art_tx, art_rx) = channel::<(String, Vec<u8>)>();
         while rx.recv().is_ok() {
             // Плеер зовёт пачками, хватит одного обновления на пачку.
             std::thread::sleep(Duration::from_millis(150));
@@ -70,7 +71,14 @@ pub fn start(player: Player) {
                 continue;
             }
             let liked = player.is_liked(&t.id);
-            let same = shown.as_ref().is_some_and(|w| {
+            let mut art_changed = false;
+            while let Ok((id, bytes)) = art_rx.try_recv() {
+                if id == t.id && id == cover.0 {
+                    cover.1 = Some(bytes);
+                    art_changed = true;
+                }
+            }
+            let same = !art_changed && shown.as_ref().is_some_and(|w| {
                 w.id == t.id
                     && w.playing == s.playing
                     && w.liked == liked
@@ -81,7 +89,16 @@ pub fn start(player: Player) {
                 continue;
             }
             if cover.0 != t.id {
-                cover = (t.id.clone(), t.cover_url(400).and_then(|u| download(&u)));
+                cover = (t.id.clone(), None);
+                if let Some(url) = t.cover_url(400) {
+                    let id = t.id.clone();
+                    let tx = art_tx.clone();
+                    std::thread::spawn(move || {
+                        if let Some(bytes) = download(&url) {
+                            if tx.send((id, bytes)).is_ok() { changed(); }
+                        }
+                    });
+                }
             }
             update(&t.title, &t.artists, cover.1.as_deref(), s.duration, s.position, s.playing, liked);
             shown = Some(Shown {
@@ -97,7 +114,10 @@ pub fn start(player: Player) {
 }
 
 fn download(url: &str) -> Option<Vec<u8>> {
-    let resp = reqwest::blocking::get(url).ok()?.error_for_status().ok()?;
+    static HTTP: OnceLock<Option<reqwest::blocking::Client>> = OnceLock::new();
+    let client = HTTP.get_or_init(|| reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(5)).build().ok()).as_ref()?;
+    let resp = client.get(url).send().ok()?.error_for_status().ok()?;
     resp.bytes().ok().map(|b| b.to_vec())
 }
 

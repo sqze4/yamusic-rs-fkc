@@ -12,7 +12,7 @@ Unofficial Yandex Music client for Android, Windows x64, and Linux x64. Includes
 
 ## Download
 
-Download [Android](https://github.com/sqze4/yamusic-rs-fkc/releases/tag/v1.2.1-fkc.4) or [Windows and Linux](https://github.com/sqze4/yamusic-rs-fkc/releases/tag/v1.2.1-fkc.1).
+Download [Android](https://github.com/sqze4/yamusic-rs-fkc/releases/tag/v2.0.0) or [Windows and Linux](https://github.com/sqze4/yamusic-rs-fkc/releases/tag/v1.2.1-fkc.1).
 
 | Platform | Package |
 | --- | --- |
