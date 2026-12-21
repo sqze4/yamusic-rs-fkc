@@ -46,6 +46,8 @@ export struct PBlock {
 }
 
 export struct PPage {
+    track-count: int,
+    part-size: int,
     title: string,
     // Шапка прозрачная поверх фото (исполнитель), название появляется при прокрутке.
     overlay: bool,
@@ -1673,8 +1675,47 @@ export component PageView inherits Rectangle {
     property <length> bar-h: 56px;
     TouchArea { }
 
-    list := ListView {
-        y: root.page.overlay ? 0 : root.bar-y + root.bar-h;
+    property <length> list-y: root.page.overlay ? 0 : root.bar-y + root.bar-h;
+    // Для списка с одной шапкой все координаты известны. При прокрутке
+    // переиспользуем строки по кругу, оставляя запас за краями экрана.
+    if root.page.track-count > 0: tracks := Flickable {
+        y: root.list-y;
+        height: root.height - self.y;
+        content-y <=> Pages.scroll;
+        content-width: self.width;
+        content-height: header.height + root.page.track-count * 76px + root.bottom;
+        property <int> slots: ceil(self.height / 76px) + 5;
+        property <int> first: max(0, floor((-self.content-y - header.height) / 76px) - 2);
+        header := BlockView {
+            width: min(tracks.width, 1120px);
+            x: (tracks.width - self.width) / 2;
+            y: 0;
+            block: root.page.blocks[0];
+            index: 0;
+            icons: root.icons;
+            artist-h: root.artist-h;
+        }
+        for slot in tracks.slots: Rectangle {
+            property <int> ordinal: slot + ceil((tracks.first - slot) / tracks.slots) * tracks.slots;
+            property <int> part: 1 + floor(self.ordinal / max(1, root.page.part-size));
+            property <int> local: mod(self.ordinal, max(1, root.page.part-size));
+            x: header.x;
+            width: header.width;
+            y: header.height + self.ordinal * 76px;
+            height: 76px;
+            if self.ordinal < root.page.track-count: TrackLine {
+                property <int> group-index: parent.part;
+                init => { Pages.appeared(self.group-index); }
+                changed group-index => { Pages.appeared(self.group-index); }
+                item: root.page.blocks[parent.part].rows[parent.local];
+                icons: root.icons;
+                clicked => { Pages.track(parent.part, parent.local); }
+                menu => { Pages.menu(parent.part, parent.local); }
+            }
+        }
+    }
+    if root.page.track-count == 0: list := ListView {
+        y: root.list-y;
         height: root.height - self.y;
         content-y <=> Pages.scroll;
         mouse-drag-pan-enabled: true;
@@ -1692,7 +1733,7 @@ export component PageView inherits Rectangle {
         }
     }
     if root.page.loading: Text {
-        y: list.y;
+        y: root.list-y;
         height: 160px;
         text: "Загружаем…";
         color: T.fg.with-alpha(0.40);
@@ -1702,7 +1743,7 @@ export component PageView inherits Rectangle {
     }
     if root.page.error != "": Text {
         x: 16px;
-        y: list.y;
+        y: root.list-y;
         width: root.width - 32px;
         height: 160px;
         text: root.page.error;
@@ -1717,7 +1758,7 @@ export component PageView inherits Rectangle {
     // Лёжа на планшете фото не выше трёх четвертей экрана.
     property <length> artist-h: min(root.width * 1.39, 580px, root.height * 0.72);
     property <length> head-h: root.page.blocks.length > 0 && root.page.blocks[0].kind == K.album-head ? 532px : root.artist-h;
-    property <bool> solid: !root.page.overlay || -list.content-y > root.head-h - root.bar-y - root.bar-h - 40px;
+    property <bool> solid: !root.page.overlay || -Pages.scroll > root.head-h - root.bar-y - root.bar-h - 40px;
     Rectangle {
         y: 0;
         height: root.bar-y + root.bar-h;

@@ -6,6 +6,9 @@ use reqwest::blocking::Client;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+#[cfg(any(target_os = "android", test))]
+mod disk;
+
 const WORKERS: usize = 4;
 /// Сколько запросов `Ask::Shown` ждёт в очереди: при быстрой прокрутке старые снимаются.
 const QUEUED: usize = 128;
@@ -58,6 +61,13 @@ fn worker(http: Client, queue: Queue, on_done: OnDone) {
             (key, px)
         };
         let src = key.rsplit_once('#').map_or(key.as_str(), |(u, _)| u);
+        #[cfg(target_os = "android")]
+        let file = disk::path(src);
+        #[cfg(target_os = "android")]
+        if let Some(img) = disk::read(&file).and_then(|b| decode(&b, px)) {
+            on_done(key, Some(img));
+            continue;
+        }
         let img = http
             .get(src)
             .send()
@@ -65,7 +75,12 @@ fn worker(http: Client, queue: Queue, on_done: OnDone) {
             .and_then(|r| r.bytes())
             .map_err(|e| log(format!("обложка {key}: {}", crate::config::chain(&e))))
             .ok()
-            .and_then(|b| decode(&b, px));
+            .and_then(|b| {
+                let img = decode(&b, px)?;
+                #[cfg(target_os = "android")]
+                disk::store(&file, &b);
+                Some(img)
+            });
         on_done(key, img);
     }
 }

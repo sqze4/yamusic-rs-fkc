@@ -4,10 +4,10 @@ use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use yamusic_core::data::images::{Ask, Loader, RgbaImage};
+use yamusic_core::data::images::{Ask, Loader};
 
 /// Бюджет кэша обложек на телефоне.
-const BUDGET: usize = 8 << 20;
+const BUDGET: usize = 48 << 20;
 
 type Waiter = Box<dyn FnOnce(&Image)>;
 
@@ -39,10 +39,12 @@ thread_local! {
 impl Images {
     pub fn new() -> Images {
         let loader = Loader::new(|key, img| {
+            // Копируем пиксели в потоке загрузчика, в UI создаём только Image.
+            let buf = img.map(|img| SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&img.pixels, img.width, img.height));
             let _ = slint::invoke_from_event_loop(move || {
                 CURRENT.with(|c| {
                     if let Some(images) = c.borrow().as_ref() {
-                        images.done(key, img);
+                        images.done(key, buf);
                     }
                 });
             });
@@ -62,21 +64,29 @@ impl Images {
         self.request(url, px, Ask::Page, f)
     }
 
+    pub fn cached(&self, url: &str, px: u32) -> Option<Image> {
+        self.lookup(&format!("{url}#{px}"))
+    }
+
+    fn lookup(&self, key: &str) -> Option<Image> {
+        let mut inner = self.inner.borrow_mut();
+        inner.tick += 1;
+        let tick = inner.tick;
+        let e = inner.cache.get_mut(key)?;
+        e.tick = tick;
+        Some(e.image.clone())
+    }
+
     fn request(&self, url: &str, px: u32, ask: Ask, f: impl FnOnce(&Image) + 'static) {
         if url.trim_start_matches("https://").is_empty() {
             return;
         }
         let key = format!("{url}#{px}");
-        let mut inner = self.inner.borrow_mut();
-        inner.tick += 1;
-        let tick = inner.tick;
-        if let Some(e) = inner.cache.get_mut(&key) {
-            e.tick = tick;
-            let image = e.image.clone();
-            drop(inner);
+        if let Some(image) = self.lookup(&key) {
             f(&image);
             return;
         }
+        let mut inner = self.inner.borrow_mut();
         let first = !inner.waiting.contains_key(&key);
         inner.waiting.entry(key.clone()).or_default().push(Box::new(f));
         drop(inner);
@@ -115,12 +125,11 @@ impl Images {
         }
     }
 
-    fn done(&self, key: String, img: Option<RgbaImage>) {
+    fn done(&self, key: String, buf: Option<SharedPixelBuffer<Rgba8Pixel>>) {
         let mut inner = self.inner.borrow_mut();
         let waiters = inner.waiting.remove(&key).unwrap_or_default();
-        let Some(img) = img else { return };
-        let bytes = img.pixels.len();
-        let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&img.pixels, img.width, img.height);
+        let Some(buf) = buf else { return };
+        let bytes = buf.as_bytes().len();
         let image = Image::from_rgba8(buf);
         inner.tick += 1;
         let tick = inner.tick;

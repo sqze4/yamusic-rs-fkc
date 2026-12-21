@@ -40,6 +40,8 @@ pub(super) struct QueueState {
     pub shuffle: bool,
 }
 
+const HISTORY_LIMIT: usize = 50;
+
 impl QueueState {
     pub fn reset(&mut self) {
         self.queue.clear();
@@ -68,8 +70,8 @@ impl QueueState {
     }
 
     pub fn trim_history(&mut self) {
-        if self.history.len() > 50 {
-            let n = self.history.len() - 50;
+        if self.history.len() > HISTORY_LIMIT {
+            let n = self.history.len() - HISTORY_LIMIT;
             self.history.drain(..n);
         }
     }
@@ -99,14 +101,12 @@ impl QueueState {
 
     pub fn prepare_play_list(&mut self, tracks: Vec<Track>, start: usize, after: After) {
         let start = start.min(tracks.len() - 1);
-        let mut order: Vec<Track> = tracks.clone();
-        order.rotate_left(start);
-        let first = order.remove(0);
+        let offset = self.queue.len();
+        self.queue.reserve(tracks.len());
+        self.queue.extend(tracks[start..].iter().chain(&tracks[..start]).cloned());
         if self.shuffle {
-            shuffle(&mut order);
+            shuffle(&mut self.queue.make_contiguous()[offset + 1..]);
         }
-        self.queue.push_back(first);
-        self.queue.extend(order);
         self.list = Some(ListPlay { deferred: VecDeque::new(), all: tracks, after });
     }
 
@@ -125,14 +125,13 @@ impl QueueState {
         if self.list.is_none() {
             return false;
         }
-        let mut v: Vec<Track> = self.queue.drain(..).collect();
         if on {
-            shuffle(&mut v);
+            shuffle(self.queue.make_contiguous());
         } else if let (Some(l), Some(cur)) = (&self.list, &self.current) {
             let i = l.all.iter().position(|t| t.id == cur.id).map(|i| i + 1).unwrap_or(0);
-            v = l.all[i.min(l.all.len())..].to_vec();
+            self.queue.clear();
+            self.queue.extend(l.all[i..].iter().cloned());
         }
-        self.queue.extend(v);
         true
     }
 
@@ -140,11 +139,11 @@ impl QueueState {
         if i >= self.queue.len() {
             return false;
         }
-        let skipped: Vec<Track> = self.queue.drain(..i).collect();
         if let Some(cur) = self.current.take() {
             self.history.push(cur);
         }
-        self.history.extend(skipped);
+        let skip = i.saturating_sub(HISTORY_LIMIT);
+        self.history.extend(self.queue.drain(..i).skip(skip));
         self.trim_history();
         true
     }
@@ -204,18 +203,16 @@ impl QueueState {
         if self.queue.is_empty() && self.list.is_some() && !blocked_list {
             match (&self.list, self.repeat) {
                 (Some(l), Repeat::All) => {
-                    let all = l.all.clone();
-                    self.queue.extend(all);
+                    self.queue.extend(l.all.iter().cloned());
                 }
                 _ => {
                     if let Some(l) = self.list.take() {
                         match l.after {
                             After::Loop => {
-                                let mut all = l.all.clone();
+                                self.queue.extend(l.all.iter().cloned());
                                 if self.shuffle {
-                                    shuffle(&mut all);
+                                    shuffle(self.queue.make_contiguous());
                                 }
-                                self.queue.extend(all);
                                 self.list = Some(l);
                             }
                             After::Wave(src) => wave_after = Some(src),
@@ -255,5 +252,54 @@ impl QueueState {
             .chain(self.history.iter())
             .find(|w| w.id == track_id && !w.batch_id.is_empty())
             .cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tracks(n: usize) -> Vec<Track> {
+        (0..n).map(|id| crate::api::parse_track(&serde_json::json!({"id": id.to_string(), "title": "test"})).unwrap()).collect()
+    }
+
+    #[test]
+    fn playlist_wraps_and_restores_order() {
+        let mut q = QueueState::default();
+        q.enqueue(tracks(1), false);
+        q.prepare_play_list(tracks(4), 2, After::Loop);
+        assert_eq!(q.queue.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["0", "2", "3", "0", "1"]);
+        q.queue.pop_front();
+        q.current = q.queue.pop_front();
+        assert!(q.set_shuffle(true));
+        assert_eq!(q.queue.len(), 3);
+        assert!(q.set_shuffle(false));
+        assert_eq!(q.queue.len(), 1);
+        assert_eq!(q.queue[0].id, "3");
+    }
+
+    #[test]
+    fn jump_keeps_recent_history() {
+        let mut q = QueueState::default();
+        q.enqueue(tracks(103), false);
+        q.current = q.queue.pop_front();
+        assert!(q.jump(2));
+        assert_eq!(q.history[0].id, "0");
+        assert!(q.jump(99));
+        assert_eq!(q.history.len(), 50);
+        assert_eq!(q.history[0].id, "52");
+        assert_eq!(q.history[49].id, "101");
+        assert_eq!(q.queue[0].id, "102");
+    }
+
+    #[test]
+    fn shuffle_preserves_prefix_and_selected_track() {
+        let mut q = QueueState { shuffle: true, ..Default::default() };
+        q.enqueue(tracks(2), false);
+        q.prepare_play_list(tracks(5), 3, After::Loop);
+        let mut ids = q.queue.iter().map(|t| t.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(&ids[..3], ["0", "1", "3"]);
+        ids[3..].sort_unstable();
+        assert_eq!(&ids[3..], ["0", "1", "2", "4"]);
     }
 }

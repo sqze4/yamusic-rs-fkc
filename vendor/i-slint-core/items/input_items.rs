@@ -870,6 +870,17 @@ impl Item for SwipeGestureHandler {
                     .pressed_position()
                     .apply_pin(self)
                     .set(crate::lengths::logical_position_to_api(*position));
+                // Android's edge guard binds directions to the updated press position.
+                // Don't delay a child Flickable when this gesture cannot match.
+                #[cfg(target_os = "android")]
+                if !self.handle_swipe_left()
+                    && !self.handle_swipe_right()
+                    && !self.handle_swipe_up()
+                    && !self.handle_swipe_down()
+                {
+                    self.pressed.set(false);
+                    return InputEventFilterResult::ForwardAndIgnore;
+                }
                 self.pressed.set(true);
                 InputEventFilterResult::DelayForwarding(
                     super::flickable::FORWARD_DELAY.as_millis() as _

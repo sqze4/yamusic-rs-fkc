@@ -50,7 +50,11 @@ find android/java "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 "$JAVA_HOME/bin/javac" --release 11 -nowarn -encoding UTF-8 -classpath "$PLATFORM/android.jar" -d "$OUT/classes" @"$OUT/sources.txt"
 "$BT/d8" --release --min-api "$API" --lib "$PLATFORM/android.jar" --output "$STAGE" $(find "$OUT/classes" -name '*.class')
 
-(cd "$STAGE" && zip -q -r ../unsigned.apk .)
+if command -v zip >/dev/null; then
+  (cd "$STAGE" && zip -q -r ../unsigned.apk .)
+else
+  "$JAVA_HOME/bin/jar" uf "$UNSIGNED" -C "$STAGE" .
+fi
 "$BT/zipalign" -p -f 4 "$UNSIGNED" "$OUT/aligned.apk"
 
 APK="$OUT/yamusic-rs-fkc-$ABI.apk"

@@ -41,26 +41,34 @@ impl Api {
 
     /// `count` — сколько плейлистов и альбомов на вкладке.
     pub fn collection(&self, uid: &str, count: u32) -> Res<Collection> {
-        let (likes_count, likes_preview) = self.collection_likes()?;
-        let top = self.get_raw("/personal/top/artists/month?count=5").unwrap_or_default();
-        let pls = self.get_raw(&format!("/landing-blocks/collection/playlists-liked-and-playlists-created?count={count}")).unwrap_or_default();
-        let albums = self.get_raw(&format!("/landing-blocks/collection/albums-liked-and-albums-presaved?count={count}")).unwrap_or_default();
-        let likes_cover = self.likes_cover(uid);
-        let stash = self
+        let mut collection = self.collection_preview(count)?;
+        collection.likes_cover = self.likes_cover(uid);
+        collection.stash = self
             .get_raw("/landing/block/STASH/smart-open-playlist/MISSED_LIKES")
             .ok()
             .map(|v| super::landing::parse_block("SMART_OPEN_PLAYLIST", &v))
             .filter(|b| !b.tracks.is_empty())
             .map(Arc::new);
+        collection.vibe_rooms = self.vibe_rooms().unwrap_or_default().into();
+        Ok(collection)
+    }
+
+    /// Превью для мобильной коллекции без полного плейлиста, тайника и комнат.
+    pub fn collection_preview(&self, count: u32) -> Res<Collection> {
+        let (likes, top, pls, albums) = std::thread::scope(|scope| {
+            let top = scope.spawn(|| self.get_raw("/personal/top/artists/month?count=5").unwrap_or_default());
+            let pls = scope.spawn(|| self.get_raw(&format!("/landing-blocks/collection/playlists-liked-and-playlists-created?count={count}")).unwrap_or_default());
+            let albums = scope.spawn(|| self.get_raw(&format!("/landing-blocks/collection/albums-liked-and-albums-presaved?count={count}")).unwrap_or_default());
+            (self.collection_likes(), top.join().unwrap(), pls.join().unwrap(), albums.join().unwrap())
+        });
+        let (likes_count, likes_preview) = likes?;
         Ok(Collection {
             likes_count,
-            likes_cover,
             likes_preview,
             top_artists: top.get("artists").and_then(|a| a.as_array()).map(|a| a.iter().filter_map(parse_top_artist).collect()).unwrap_or_default(),
             playlist_tabs: tabs(&pls, "playlist", parse_playlist).into(),
             album_tabs: tabs(&albums, "album", parse_album).into(),
-            stash,
-            vibe_rooms: self.vibe_rooms().unwrap_or_default().into(),
+            ..Default::default()
         })
     }
 

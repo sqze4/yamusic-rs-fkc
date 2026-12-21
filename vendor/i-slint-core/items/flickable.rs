@@ -1271,6 +1271,16 @@ impl FlickableData {
                 let content_y = (Flickable::FIELD_OFFSETS.content_y()).apply_pin(flick);
                 content_y.remove_binding(); // Stop animation by removing the binding
 
+                // Let a nested horizontal scroller see the original touch immediately.
+                // Keep the parent on the grab path for vertical drags.
+                #[cfg(target_os = "android")]
+                if event.is_from_touch()
+                    && inner.capture_events.is_none()
+                    && Self::vertical_parent(flick, flick_rc)
+                {
+                    return InputEventFilterResult::ForwardAndInterceptGrab;
+                }
+
                 if inner.capture_events.is_some() {
                     InputEventFilterResult::Intercept
                 } else {
@@ -1287,6 +1297,21 @@ impl FlickableData {
                 }
             }
             MouseEvent::Moved { position, .. } => {
+                // Once horizontal motion wins, don't steal the gesture on later vertical drift.
+                #[cfg(target_os = "android")]
+                if event.is_from_touch()
+                    && inner.capture_events.is_none()
+                    && let Some((_, start)) = inner.pressed_mouse_state
+                {
+                    let delta = *position - start;
+                    if delta.x.abs() > DISTANCE_THRESHOLD.get()
+                        && delta.x.abs() > delta.y.abs()
+                        && Self::vertical_parent(flick, flick_rc)
+                    {
+                        inner.pressed_mouse_state = None;
+                        return InputEventFilterResult::ForwardAndIgnore;
+                    }
+                }
                 let do_intercept = inner.capture_events.is_some()
                     || inner.pressed_mouse_state.is_some_and(
                         |(pressed_time, pressed_mouse_position)| {
@@ -1365,6 +1390,14 @@ impl FlickableData {
                 InputEventFilterResult::ForwardAndIgnore
             }
         }
+    }
+
+    #[cfg(target_os = "android")]
+    fn vertical_parent(flick: Pin<&Flickable>, flick_rc: &ItemRc) -> bool {
+        let geometry = Flickable::geometry_without_virtual_keyboard(flick_rc);
+        flick.mouse_drag_pan_enabled()
+            && flick.content_height() > geometry.height_length()
+            && flick.content_width() <= geometry.width_length()
     }
 
     fn should_capture_mouse_direction(

@@ -198,6 +198,63 @@ diff -ruN a/i-slint-core/items/image.rs b/i-slint-core/items/image.rs
 +fn is_right_press(event: &MouseEvent) -> bool {
 +    matches!(event, MouseEvent::Pressed { button: PointerEventButton::Right, .. })
 +}
+diff -ruN a/i-slint-core/items/flickable.rs b/i-slint-core/items/flickable.rs
+--- i-slint-core/items/flickable.rs
++++ i-slint-core/items/flickable.rs
+@@ -1271,6 +1271,16 @@
+                 let content_y = (Flickable::FIELD_OFFSETS.content_y()).apply_pin(flick);
+                 content_y.remove_binding(); // Stop animation by removing the binding
+
++                // Let a nested horizontal scroller see the original touch immediately.
++                // Keep the parent on the grab path for vertical drags.
++                #[cfg(target_os = "android")]
++                if event.is_from_touch()
++                    && inner.capture_events.is_none()
++                    && Self::vertical_parent(flick, flick_rc)
++                {
++                    return InputEventFilterResult::ForwardAndInterceptGrab;
++                }
++
+                 if inner.capture_events.is_some() {
+                     InputEventFilterResult::Intercept
+                 } else {
+@@ -1287,6 +1297,21 @@
+                 }
+             }
+             MouseEvent::Moved { position, .. } => {
++                // Once horizontal motion wins, don't steal the gesture on later vertical drift.
++                #[cfg(target_os = "android")]
++                if event.is_from_touch()
++                    && inner.capture_events.is_none()
++                    && let Some((_, start)) = inner.pressed_mouse_state
++                {
++                    let delta = *position - start;
++                    if delta.x.abs() > DISTANCE_THRESHOLD.get()
++                        && delta.x.abs() > delta.y.abs()
++                        && Self::vertical_parent(flick, flick_rc)
++                    {
++                        inner.pressed_mouse_state = None;
++                        return InputEventFilterResult::ForwardAndIgnore;
++                    }
++                }
+                 let do_intercept = inner.capture_events.is_some()
+                     || inner.pressed_mouse_state.is_some_and(
+                         |(pressed_time, pressed_mouse_position)| {
+@@ -1367,6 +1392,14 @@
+         }
+     }
+
++    #[cfg(target_os = "android")]
++    fn vertical_parent(flick: Pin<&Flickable>, flick_rc: &ItemRc) -> bool {
++        let geometry = Flickable::geometry_without_virtual_keyboard(flick_rc);
++        flick.mouse_drag_pan_enabled()
++            && flick.content_height() > geometry.height_length()
++            && flick.content_width() <= geometry.width_length()
++    }
++
+     fn should_capture_mouse_direction(
+         &self,
+         mouse_delta: LogicalVector,
 diff -ruN a/i-slint-core/items/input_items.rs b/i-slint-core/items/input_items.rs
 --- i-slint-core/items/input_items.rs
 +++ i-slint-core/items/input_items.rs
@@ -216,6 +273,24 @@ diff -ruN a/i-slint-core/items/input_items.rs b/i-slint-core/items/input_items.r
          match event {
              MouseEvent::Pressed { position, button, touch_finger_id, .. } => {
                  self.grabbed.set(true);
+@@ -862,6 +870,17 @@
+                     .pressed_position()
+                     .apply_pin(self)
+                     .set(crate::lengths::logical_position_to_api(*position));
++                // Android's edge guard binds directions to the updated press position.
++                // Don't delay a child Flickable when this gesture cannot match.
++                #[cfg(target_os = "android")]
++                if !self.handle_swipe_left()
++                    && !self.handle_swipe_right()
++                    && !self.handle_swipe_up()
++                    && !self.handle_swipe_down()
++                {
++                    self.pressed.set(false);
++                    return InputEventFilterResult::ForwardAndIgnore;
++                }
+                 self.pressed.set(true);
+                 InputEventFilterResult::DelayForwarding(
+                     super::flickable::FORWARD_DELAY.as_millis() as _
 diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
 --- i-slint-core/items/text.rs
 +++ i-slint-core/items/text.rs

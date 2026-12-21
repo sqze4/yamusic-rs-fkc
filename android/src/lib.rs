@@ -18,12 +18,13 @@ use covers::Images;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use yamusic_core::api::{self, auth, Api, Track};
 use yamusic_core::config::{self, log, Config, Secrets};
 use yamusic_core::data::assets;
-use yamusic_core::player::{After, Cmd, ListKind, Player, Repeat, Source, Status};
+use yamusic_core::player::{After, Cmd, ListKind, Player, Repeat, Shared, Source, Status};
 
 slint::include_modules!();
 
@@ -137,14 +138,23 @@ fn run() -> Result<(), slint::PlatformError> {
     }
 
     let weak = ui.as_weak();
-    let player = Player::spawn(std::sync::Arc::new(move || {
+    // Несколько событий до обработки кадра требуют только одного снимка состояния.
+    let pending = Arc::new(AtomicBool::new(false));
+    let player = Player::spawn(Arc::new(move || {
         media::changed();
+        if pending.swap(true, Ordering::Relaxed) {
+            return;
+        }
         let weak = weak.clone();
-        let _ = slint::invoke_from_event_loop(move || {
+        let queued = pending.clone();
+        if slint::invoke_from_event_loop(move || {
+            queued.store(false, Ordering::Relaxed);
             if let Some(ui) = weak.upgrade() {
                 ui.invoke_refresh();
             }
-        });
+        }).is_err() {
+            pending.store(false, Ordering::Relaxed);
+        }
     }));
 
     // Громкость на телефоне задают кнопки системы, своего ползунка у оригинала нет.
@@ -198,11 +208,12 @@ fn run() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         let player = player.clone();
         let wave = wave.clone();
-        let queue: Rc<RefCell<Vec<String>>> = Default::default();
+        let queue: Rc<RefCell<Arc<[Track]>>> = Default::default();
         move || {
             if let Some(ui) = weak.upgrade() {
-                sync(&ui, &player, &wave, &queue);
-                tick_sleep(&ui, &player, &sleep);
+                let state = player.state();
+                sync(&ui, &player, &state, &wave, &queue);
+                tick_sleep(&ui, &player, &state, &sleep);
                 profile::sync_fkc(&ui);
             }
         }
@@ -409,9 +420,8 @@ pub(crate) fn track_link(t: &Track) -> String {
     }
 }
 
-fn tick_sleep(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTimer>>) {
+fn tick_sleep(ui: &App, player: &Player, s: &Shared, sleep: &Rc<RefCell<SleepTimer>>) {
     let mut t = sleep.borrow_mut();
-    let s = player.state();
     let now = ui.global::<Now>();
     let left = match (&t.at, &t.after_track) {
         (Some(at), _) => at.saturating_duration_since(Instant::now()).as_secs_f32(),
@@ -434,11 +444,10 @@ fn tick_sleep(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTimer>>) {
 }
 
 /// Состояние плеера → свойства окна и сцена волны.
-fn sync(ui: &App, player: &Player, wave: &Rc<RefCell<Option<wave_gl::Wave>>>, queue: &Rc<RefCell<Vec<String>>>) {
-    let s = player.state();
+fn sync(ui: &App, player: &Player, s: &Shared, wave: &RefCell<Option<wave_gl::Wave>>, queue: &RefCell<Arc<[Track]>>) {
     now::set_uid(&s.uid);
     now::track_changed(s.track.as_ref());
-    pages::source_changed(&s);
+    pages::source_changed(s);
     let now = ui.global::<Now>();
     now.set_track_id(s.track.as_ref().map(|t| t.id.as_str()).unwrap_or("").into());
     now.set_playing(s.playing);
@@ -482,10 +491,12 @@ fn sync(ui: &App, player: &Player, wave: &Rc<RefCell<Option<wave_gl::Wave>>>, qu
     let status = s.error.as_ref().map(|(e, _)| e.as_str()).unwrap_or(status);
     now.set_status(status.into());
 
-    let ids: Vec<String> = s.upcoming.iter().map(|t| t.id.clone()).collect();
-    if *queue.borrow() != ids {
-        set_queue(ui, &s.upcoming);
-        *queue.borrow_mut() = ids;
+    if !Arc::ptr_eq(&queue.borrow(), &s.upcoming) {
+        let changed = !queue.borrow().iter().map(|t| &t.id).eq(s.upcoming.iter().map(|t| &t.id));
+        if changed {
+            set_queue(ui, &s.upcoming);
+        }
+        *queue.borrow_mut() = s.upcoming.clone();
     }
     if wave.borrow_mut().as_mut().is_some_and(|w| w.set_mood(s.track.as_ref().and_then(|t| t.mood))) {
         ui.window().request_redraw();
@@ -731,6 +742,10 @@ fn install_wave(ui: &App, fragment: String, wave: Rc<RefCell<Option<wave_gl::Wav
         }
         slint::RenderingState::BeforeRendering => {
             let Some(ui) = weak.upgrade() else { return };
+            // Непрозрачная страница закрывает всю волну.
+            if ui.get_logged_in() && ui.global::<Pages>().get_shown() {
+                return;
+            }
             if let Some(w) = wave.borrow_mut().as_mut() {
                 let size = ui.window().size();
                 let shift = (ui.get_wave_shift() * ui.window().scale_factor()).round() as i32;

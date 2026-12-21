@@ -228,7 +228,7 @@ impl Engine {
     pub(super) fn sync(&mut self) {
         let playing = self.loaded && !self.paused && self.sink().map(|s| !s.is_paused()).unwrap_or(false);
         let pos = if self.loaded { self.pos() } else { 0.0 };
-        let upcoming = self.q.upcoming(30);
+        let upcoming = self.q.upcoming(30).into();
         let mut s = self.shared.lock().unwrap();
         s.playing = playing;
         s.paused = self.paused;

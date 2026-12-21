@@ -41,3 +41,35 @@ jobs:
           path: target/apk/yamusic-rs-fkc-arm64-v8a.apk
           if-no-files-found: error
           retention-days: 7
+
+  release-android:
+    needs: apk
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: yamusic-rs-fkc-arm64-v8a
+          path: dist
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: CHANGELOG.md
+      - name: Publish Android APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          apk=yamusic-rs-fkc-arm64-v8a.apk
+          sha256sum "$apk" > SHA256SUMS-android.txt
+          for attempt in 1 2 3 4 5 6; do
+            if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+              gh release upload "$GITHUB_REF_NAME" "$apk" SHA256SUMS-android.txt --clobber
+              exit 0
+            fi
+            gh release create "$GITHUB_REF_NAME" "$apk" SHA256SUMS-android.txt               --verify-tag --title "Яндекс Музыка RS + F_ckCensor $GITHUB_REF_NAME"               --notes-file CHANGELOG.md && exit 0
+            sleep 10
+          done
+          exit 1
