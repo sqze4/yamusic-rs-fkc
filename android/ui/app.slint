@@ -415,7 +415,9 @@ export component App inherits EdgeSwipeGuard {
                 }
                 HorizontalLayout {
                     x: (root.started ? 16px : 56px) + plate-swipe.shift;
+                    y: 13px;
                     width: parent.width - 2 * (root.started ? 16px : 56px);
+                    height: 30px;
                     animate x { duration: plate-swipe.swiping ? 0ms : 200ms; }
                     alignment: center;
                     spacing: 6px;
