@@ -215,7 +215,22 @@ impl Api {
 
     pub fn liked_tracks(&self, uid: &str) -> Res<Vec<Track>> {
         let ids = self.liked_ids(uid)?;
+        #[cfg(not(target_os = "android"))]
         let mut tracks = self.tracks(&ids)?;
+        #[cfg(target_os = "android")]
+        let mut tracks = {
+            let mut rows = Vec::with_capacity(ids.len());
+            for group in ids.chunks(3 * 250) {
+                std::thread::scope(|scope| -> Res<()> {
+                    let jobs: Vec<_> = group.chunks(250).map(|part| scope.spawn(move || self.tracks(part))).collect();
+                    for job in jobs {
+                        rows.extend(job.join().map_err(|_| "Ошибка загрузки треков")??);
+                    }
+                    Ok(())
+                })?;
+            }
+            rows
+        };
         let pos: std::collections::HashMap<&str, usize> = ids.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
         tracks.sort_by_key(|t| pos.get(t.id.as_str()).copied().unwrap_or(usize::MAX));
         Ok(tracks)

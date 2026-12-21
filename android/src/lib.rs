@@ -273,6 +273,8 @@ fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTimer>>) {
     let p = player.clone();
     now.on_prev(move || p.send(Cmd::Prev));
     let p = player.clone();
+    now.on_previous_track(move || p.send(Cmd::PreviousTrack));
+    let p = player.clone();
     now.on_like(move || {
         if let Some(t) = p.state().track {
             p.send(Cmd::LikeTrack(t, None));
@@ -347,17 +349,15 @@ fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTimer>>) {
         });
     });
     now.on_like_artist(|i| now::toggle_artist_like(i as usize));
-    let p = player.clone();
-    now.on_open_artist(move |i| {
+    now.on_open_artist(|i| {
         if i < 0 {
-            pages::open_artists(&p.state().track.map(|t| t.artist_list).unwrap_or_default());
+            pages::open_artists(&now::current_artists());
         } else if let Some(id) = now::artist_id(i) {
             pages::open(&format!("artist:{id}"));
         }
     });
-    let p = player.clone();
-    now.on_open_album(move || {
-        if let Some(a) = p.state().track.and_then(|t| t.album_id) {
+    now.on_open_album(|| {
+        if let Some(a) = now::current_album() {
             pages::open(&format!("album:{a}"));
         }
     });
@@ -492,10 +492,7 @@ fn sync(ui: &App, player: &Player, s: &Shared, wave: &RefCell<Option<wave_gl::Wa
     now.set_status(status.into());
 
     if !Arc::ptr_eq(&queue.borrow(), &s.upcoming) {
-        let changed = !queue.borrow().iter().map(|t| &t.id).eq(s.upcoming.iter().map(|t| &t.id));
-        if changed {
-            set_queue(ui, &s.upcoming);
-        }
+        set_queue(ui, &s.upcoming);
         *queue.borrow_mut() = s.upcoming.clone();
     }
     if wave.borrow_mut().as_mut().is_some_and(|w| w.set_mood(s.track.as_ref().and_then(|t| t.mood))) {

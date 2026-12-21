@@ -147,6 +147,8 @@ pub fn track_changed(track: Option<&Track>) {
             return;
         };
         now.set_has_track(true);
+        now.set_has_album(t.album_id.as_ref().is_some_and(|id| !id.is_empty()));
+        now.set_has_artist(t.artist_list.iter().any(|a| !a.id.is_empty()));
         now.set_title(t.title.clone().into());
         now.set_version(t.version.clone().into());
         now.set_artists(t.artists.clone().into());
@@ -237,8 +239,17 @@ pub fn reload_playlists() {
     with(|s| load_playlists(s));
 }
 
-/// Лайк исполнителя с карточки: сразу перекрасить сердце, запрос — в фоне.
-/// Исполнитель карточки под плеером; -1 — первый исполнитель трека.
+// Для навигации используем метаданные уже показанного трека.
+pub fn current_album() -> Option<String> {
+    with(|s| s.track.as_ref()?.album_id.clone()).flatten().filter(|id| !id.is_empty())
+}
+
+pub fn current_artists() -> Vec<api::Named> {
+    with(|s| {
+        s.track.iter().flat_map(|t| &t.artist_list).filter(|a| !a.id.is_empty()).cloned().collect()
+    }).unwrap_or_default()
+}
+
 pub fn artist_id(i: i32) -> Option<String> {
     with(|s| s.artists.get(i.max(0) as usize).cloned()).flatten()
 }

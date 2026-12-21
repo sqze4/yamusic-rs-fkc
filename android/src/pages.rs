@@ -309,9 +309,10 @@ struct St {
     tab: i32,
     serial: u64,
     cache: HashMap<Key, Rc<PageData>>,
+    recent: Vec<Key>,
     // Ноль — вкладка ещё не открыта. При открытии подписываем текущую страницу на результат.
     tab_requests: HashMap<Key, u64>,
-    collection_updated: Option<(Instant, i32)>,
+    updated: HashMap<Key, (Instant, i32)>,
     search_timer: slint::Timer,
     /// Номер запроса поиска: устаревшие ответы не показываются.
     search_seq: u64,
@@ -336,15 +337,16 @@ pub fn start(ui: &App, api: Arc<Api>, player: Player) {
             tab: 0,
             serial: 0,
             cache: HashMap::new(),
+            recent: Vec::new(),
             tab_requests: HashMap::new(),
-            collection_updated: None,
+            updated: HashMap::new(),
             search_timer: slint::Timer::default(),
             search_seq: 0,
             menu_track: None,
         })
     });
     // Сначала даём плееру начать загрузку. Картинки запрашиваются только при показе.
-    for (delay, key) in [(300, Key::Collection), (800, Key::Concerts), (1200, Key::Home)] {
+    for (delay, key) in [(300, Key::Collection), (450, Key::Home), (1200, Key::Concerts)] {
         let session = ST.with(|s| Arc::downgrade(&s.borrow().as_ref().unwrap().api));
         slint::Timer::single_shot(Duration::from_millis(delay), move || {
             with(|s| {
@@ -465,6 +467,17 @@ fn back() {
 }
 
 impl St {
+    fn touch_cache(&mut self, key: &Key) {
+        if matches!(key, Key::Home | Key::Collection | Key::Concerts | Key::Search) {
+            return;
+        }
+        self.recent.retain(|k| k != key);
+        self.recent.push(key.clone());
+        if self.recent.len() > 12 {
+            self.cache.remove(&self.recent.remove(0));
+        }
+    }
+
     fn open(&mut self, key: Key) {
         let Some(ui) = self.ui.upgrade() else { return };
         if let Some(top) = self.stack.last_mut() {
@@ -473,18 +486,23 @@ impl St {
             top.blocks = Rc::default();
         }
         IMAGES.with(|images| images.cancel_pending());
+        self.search_seq += 1;
+        self.search_timer.stop();
         if key == Key::Search {
             ui.global::<Pages>().set_query("".into());
         }
         self.serial += 1;
         let id = self.serial;
         let cached = self.cache.get(&key).cloned();
+        if cached.is_some() {
+            self.touch_cache(&key);
+        }
         self.stack.push(Entry { id, key: key.clone(), data: cached.clone(), error: String::new(), scroll: 0.0, blocks: Rc::default() });
         self.show();
-        if cached.is_some() && !matches!(key, Key::Collection | Key::Likes | Key::LikedArtists | Key::Dislikes | Key::Playlists | Key::Albums | Key::History) {
+        if cached.is_some() && !matches!(key, Key::Collection | Key::Likes | Key::LikedArtists | Key::Dislikes | Key::Playlists | Key::Playlist(..) | Key::Albums | Key::History) {
             return;
         }
-        if key == Key::Collection && self.collection_updated.is_some_and(|(at, revision)| {
+        if cached.is_some() && self.updated.get(&key).copied().is_some_and(|(at, revision)| {
             at.elapsed() < Duration::from_secs(30) && revision == self.player.state().likes_revision
         }) {
             return;
@@ -493,7 +511,7 @@ impl St {
     }
 
     fn request(&mut self, id: u64, key: Key) {
-        let tab = matches!(key, Key::Collection | Key::Concerts | Key::Home);
+        let tab = matches!(key, Key::Likes | Key::Collection | Key::Concerts | Key::Home);
         if tab && self.tab_requests.insert(key.clone(), id).is_some() {
             return;
         }
@@ -507,8 +525,8 @@ impl St {
                         return;
                     }
                     let id = s.tab_requests.remove(&key).unwrap_or(id);
-                    if key == Key::Collection && res.is_ok() {
-                        s.collection_updated = Some((Instant::now(), revision));
+                    if matches!(key, Key::Collection | Key::Likes) && res.is_ok() {
+                        s.updated.insert(key.clone(), (Instant::now(), revision));
                     }
                     s.loaded(id, key, res);
                 });
@@ -517,6 +535,9 @@ impl St {
     }
 
     fn loaded(&mut self, id: u64, key: Key, res: Result<PageData, String>) {
+        if res.is_ok() {
+            self.touch_cache(&key);
+        }
         let active = self.stack.last().is_some_and(|top| top.id == id);
         let Some(e) = self.stack.iter_mut().find(|e| e.id == id) else {
             if let Ok(d) = res {
@@ -529,6 +550,9 @@ impl St {
             Ok(d) => {
                 let d = Rc::new(d);
                 self.cache.insert(key, d.clone());
+                if e.key == Key::Search && self.ui.upgrade().is_some_and(|ui| !ui.global::<Pages>().get_query().trim().is_empty()) {
+                    return;
+                }
                 // Не заменяем список под пальцем. Свежие данные уже в кеше для следующего открытия.
                 if e.data.is_some() && scroll.abs() > 0.5 && active {
                     return;
@@ -1091,7 +1115,7 @@ fn search_edited(text: String, delay: Duration) {
                 let res = fetch(&api, "", &Key::Results(text));
                 let _ = slint::invoke_from_event_loop(move || {
                     with(|s| {
-                        if s.search_seq != seq {
+                        if s.search_seq != seq || !Arc::ptr_eq(&s.api, &api) {
                             return;
                         }
                         let Some(e) = s.stack.last_mut().filter(|e| e.key == Key::Search) else { return };
@@ -1430,6 +1454,14 @@ pub fn tracks_word(n: u64) -> String {
     fmt::tracks_word(n)
 }
 
+fn parallel<A: Send, B>(first: impl FnOnce() -> A + Send, second: impl FnOnce() -> B) -> (A, B) {
+    std::thread::scope(|scope| {
+        let job = scope.spawn(first);
+        let result = second();
+        (job.join().unwrap(), result)
+    })
+}
+
 fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String> {
     let mut d = match key {
         Key::Home => {
@@ -1449,10 +1481,11 @@ fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String> {
             PageData { has_search: true, ..PageData::new("Что послушать", head) }
         }
         Key::Landing(skel, tab, title) => {
-            let (head_defs, tabs) = skeleton(api, skel)?;
-            let mut head = load_blocks(api, &head_defs);
-            let defs = tabs.get(*tab).or(tabs.first()).map(|t| t.1.clone()).unwrap_or_default();
-            head.extend(load_blocks(api, &defs));
+            let (mut defs, tabs) = skeleton(api, skel)?;
+            if let Some((_, blocks)) = tabs.get(*tab).or(tabs.first()) {
+                defs.extend_from_slice(blocks);
+            }
+            let head = load_blocks(api, &defs);
             PageData { has_search: true, ..PageData::new(title, head) }
         }
         Key::Tag(id) => {
@@ -1466,7 +1499,7 @@ fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String> {
         }
         Key::Collection => collection(api)?,
         Key::Search => {
-            let sug = api.get_raw("/search/suggestions/q2v").unwrap_or_default();
+            let (sug, layout) = parallel(|| api.get_raw("/search/suggestions/q2v").unwrap_or_default(), || skeleton(api, "Search"));
             let suggest: Vec<LCard> = sug
                 .get("items")
                 .and_then(|i| i.as_array())
@@ -1475,7 +1508,7 @@ fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String> {
                 .filter_map(|x| x.get("query")?.as_str())
                 .map(|q| LCard { title: q.into(), target: format!("query:{q}"), ..Default::default() })
                 .collect();
-            let (_, tabs) = skeleton(api, "Search")?;
+            let (_, tabs) = layout?;
             let mut d = PageData::new("", vec![Block::cards(SUGGEST, "", suggest)]);
             let titles: Vec<(String, Vec<LCard>)> = tabs.iter().map(|t| (t.0.clone(), Vec::new())).collect();
             d.head.push(Block { tabs: titles, ..Block::new(CHIPS, "") });
@@ -1504,13 +1537,14 @@ fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String> {
             PageData::new("Об исполнителе", vec![Block { text, ..Block::new(TEXT, "") }])
         }
         Key::Album(id) => {
-            let (a, tracks) = api.album(id)?;
+            let (result, favorites) = parallel(|| api.album(id), || api.liked_album_ids(uid));
+            let (a, tracks) = result?;
             let year = a.year.map(|y| y.to_string()).unwrap_or_default();
             let sub = [a.artists.clone(), year.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
             let bg = tracks.iter().find_map(|t| t.color);
             // Карточка шапки несёт аватар исполнителя, а для просмотра обложки — исполнителей и год.
             let avatar = LCard { title: a.artists.clone(), subtitle: year, covers: a.artist_cover.iter().cloned().collect(), ..Default::default() };
-            let liked = api.liked_album_ids(uid).is_ok_and(|ids| ids.contains(&a.id));
+            let liked = favorites.is_ok_and(|ids| ids.contains(&a.id));
             let head = Block {
                 subtitle: sub,
                 image: a.cover.clone(),
@@ -1546,9 +1580,10 @@ fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String> {
             d
         }
         Key::Playlist(u, k) => {
-            let (p, tracks) = api.playlist(u, k)?;
+            let (result, favorites) = parallel(|| api.playlist(u, k), || api.liked_playlist_keys(uid));
+            let (p, tracks) = result?;
             let sub = [p.owner.clone(), tracks_word(tracks.len() as u64)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-            let liked = api.liked_playlist_keys(uid).is_ok_and(|keys| keys.contains(&format!("playlist:{u}:{k}")));
+            let liked = favorites.is_ok_and(|keys| keys.contains(&format!("playlist:{u}:{k}")));
             let head = Block { subtitle: sub, image: p.covers.first().cloned(), text: likes_text(p.likes), liked, ..Block::new(LIST_HEAD, &p.title) };
             PageData { entity: Entity::Playlist(p.uid.clone(), p.kind.clone()), ..PageData::new(&p.title, vec![head, Block { best: true, ..Block::tracks("", tracks) }]) }
         }
@@ -1752,8 +1787,8 @@ fn search(api: &Api, q: &str) -> Result<PageData, String> {
 }
 
 fn artist(api: &Api, id: &str) -> Result<PageData, String> {
-    let a = api.artist_full(id)?;
-    let brief = api.get_raw(&format!("/artists/{id}/brief-info")).unwrap_or_default();
+    let (artist, brief) = parallel(|| api.artist_full(id), || api.get_raw(&format!("/artists/{id}/brief-info")).unwrap_or_default());
+    let a = artist?;
     let likes = brief.pointer("/artist/likesCount").and_then(|x| x.as_u64()).unwrap_or(0);
     let about = str_at(&brief, "/artist/description/text").to_string();
     let photo = a.cover.clone();

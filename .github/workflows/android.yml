@@ -31,10 +31,19 @@ jobs:
             "ndk;30.0.16248370" "platforms;android-35" "build-tools;35.0.0"
       - name: Build and verify APK
         env:
-          ANDROID_KEYSTORE: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE || '' }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
-          ANDROID_KEY_ALIAS: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEY_ALIAS || '' }}
-        run: bash tools/apk.sh
+          ANDROID_KEYSTORE: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.ANDROID_KEYSTORE || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          ANDROID_KEY_ALIAS: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.ANDROID_KEY_ALIAS || '' }}
+          ANDROID_LINEAGE: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.ANDROID_LINEAGE || '' }}
+          ANDROID_NEXT_KEYSTORE: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.ANDROID_NEXT_KEYSTORE || '' }}
+          ANDROID_NEXT_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.ANDROID_NEXT_PASSWORD || '' }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' android/AndroidManifest.xml)
+            [[ "$GITHUB_REF_NAME" == "v$version" ]]
+            : "${ANDROID_KEYSTORE:?}" "${ANDROID_LINEAGE:?}" "${ANDROID_NEXT_PASSWORD:?}" "${ANDROID_NEXT_KEYSTORE:?}"
+          fi
+          bash tools/apk.sh
       - uses: actions/upload-artifact@v7
         with:
           name: yamusic-rs-fkc-arm64-v8a
@@ -49,13 +58,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: CHANGELOG.md
       - uses: actions/download-artifact@v8
         with:
           name: yamusic-rs-fkc-arm64-v8a
           path: dist
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: CHANGELOG.md
       - name: Publish Android APK
         env:
           GH_TOKEN: ${{ github.token }}
@@ -64,12 +73,16 @@ jobs:
           cd dist
           apk=yamusic-rs-fkc-arm64-v8a.apk
           sha256sum "$apk" > SHA256SUMS-android.txt
-          for attempt in 1 2 3 4 5 6; do
-            if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-              gh release upload "$GITHUB_REF_NAME" "$apk" SHA256SUMS-android.txt --clobber
+          awk -v tag="$GITHUB_REF_NAME" '/^## / {emit=($2==tag); next} emit' ../CHANGELOG.md > notes.md
+          test -s notes.md
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            # Preserve a previously published and verified APK.
+            assets=$(gh release view "$GITHUB_REF_NAME" --json assets --jq ".assets[].name")
+            if grep -Fxq "$apk" <<< "$assets" && grep -Fxq SHA256SUMS-android.txt <<< "$assets"; then
               exit 0
             fi
-            gh release create "$GITHUB_REF_NAME" "$apk" SHA256SUMS-android.txt               --verify-tag --title "Яндекс Музыка RS + F_ckCensor $GITHUB_REF_NAME"               --notes-file CHANGELOG.md && exit 0
-            sleep 10
-          done
-          exit 1
+            gh release upload "$GITHUB_REF_NAME" "$apk" SHA256SUMS-android.txt --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$apk" SHA256SUMS-android.txt \
+              --verify-tag --title "Яндекс Музыка RS + F_ckCensor $GITHUB_REF_NAME" --notes-file notes.md
+          fi

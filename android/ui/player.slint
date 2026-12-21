@@ -1,7 +1,7 @@
 // Полный плеер, как в мобильном клиенте: обложка или текст, кнопки, исполнитель, похожие
 // треки, плейлисты, таймер и звук. Координаты в dp сняты с оригинала на экране 411 dp.
 
-import { Now, IconButton, SkipIcon, DeviceIcon, CollapseIcon, Cover, TrackRow, MarqueeText, T } from "common.slint";
+import { PlayerTouch, Now, IconButton, SkipIcon, DeviceIcon, CollapseIcon, Cover, TrackRow, MarqueeText, T } from "common.slint";
 
 /// Кнопка 72×48 под плеером: повтор, текст, таймер, звук.
 component PillButton inherits Rectangle {
@@ -190,27 +190,15 @@ export component Player inherits Rectangle {
             height: flick.content-height;
 
             // Обложку листают вбок: влево следующий трек, вправо предыдущий.
-            // Считаем жест в TouchArea: Android иногда теряет первый свайп,
-            // когда его забирает SwipeGestureHandler внутри Flickable.
-            if !Now.lyrics-mode || !Now.has-lyrics: flip := TouchArea {
-                property <length> delta: self.pressed ? self.mouse-x - self.pressed-x : 0px;
+            if !Now.lyrics-mode || !Now.has-lyrics: flip := PlayerTouch {
+                switch-tracks: true;
                 x: root.side;
                 y: root.art-y;
                 width: root.art-size;
                 height: root.art-size;
-                pointer-event(e) => {
-                    if e.kind == PointerEventKind.up {
-                        if self.mouse-x - self.pressed-x < -80px {
-                            Now.next();
-                        } else if self.mouse-x - self.pressed-x > 80px {
-                            Now.prev();
-                        }
-                    }
-                }
                 Cover {
-                    x: flip.delta;
-                    animate x { duration: flip.pressed ? 0ms : 200ms; }
-                    opacity: 1 - min(0.6, abs(flip.delta) / root.art-size);
+                    x: flip.shift;
+                    opacity: flip.fade;
                     source: Now.cover-big;
                     radius: 12px;
                 }
@@ -294,6 +282,7 @@ export component Player inherits Rectangle {
                     alignment: start;
                     spacing: 6px;
                     MarqueeText {
+                        active: root.open && !root.mini && !root.queue-open && !root.lyrics-full;
                         width: min(parent.width - (Now.explicit ? 22px : 0px), self.natural-width);
                         height: 30px;
                         text: Now.version == "" ? Now.title : Now.title + " (" + Now.version + ")";
@@ -428,8 +417,8 @@ export component Player inherits Rectangle {
                         height: 30px;
                         forward: true;
                     }
-                    pointer-event(e) => {
-                        if e.kind == PointerEventKind.up {
+                    clicked => {
+                        if abs(self.mouse-x - self.pressed-x) < 10px && abs(self.mouse-y - self.pressed-y) < 10px {
                             Now.next();
                         }
                     }

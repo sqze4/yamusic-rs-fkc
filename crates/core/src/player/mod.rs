@@ -119,6 +119,7 @@ pub enum Cmd {
     Resume,
     Next,
     Prev,
+    PreviousTrack,
     Seek(f32),
     Volume(f32),
     Loudness(Loudness),

@@ -392,6 +392,8 @@ export component ArtistsSheet inherits Sheet {
 }
 
 export component MenuSheet inherits Sheet {
+    callback open-album();
+    callback open-artist();
     callback lyrics();
     callback playlists();
     panel-height: 764px;
@@ -407,7 +409,7 @@ export component MenuSheet inherits Sheet {
     Text {
         x: 108px;
         y: 55px;
-        width: parent.width - 124px;
+        width: parent.width - (Now.has-album ? 148px : 124px);
         text: Now.title;
         color: T.fg;
         font-size: 22px;
@@ -437,6 +439,33 @@ export component MenuSheet inherits Sheet {
         color: T.fg.with-alpha(0.90);
         font-size: 17px;
         overflow: elide;
+    }
+    if Now.has-track && Now.has-album: Path {
+        x: parent.width - 32px;
+        y: 70px;
+        width: 16px;
+        height: 16px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        stroke: T.fg.with-alpha(0.55);
+        stroke-width: 1.5px;
+        commands: "M5 2l6 6-6 6";
+    }
+    TouchArea {
+        x: 16px;
+        y: 34px;
+        width: parent.width - 32px;
+        height: 92px;
+        enabled: Now.has-track && Now.has-album;
+        clicked => { root.open-album(); }
+    }
+    TouchArea {
+        x: 16px;
+        y: 126px;
+        width: parent.width - 32px;
+        height: 54px;
+        enabled: Now.has-track && Now.has-artist;
+        clicked => { root.open-artist(); }
     }
     Rectangle {
         x: 16px;

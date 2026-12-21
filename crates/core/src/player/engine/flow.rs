@@ -187,8 +187,8 @@ impl Engine {
         }
     }
 
-    pub(super) fn prev(&mut self) {
-        if self.loaded && self.pos() > 4.0 {
+    pub(super) fn prev(&mut self, restart_after_delay: bool) {
+        if restart_after_delay && self.loaded && self.pos() > 4.0 {
             if let Some(s) = self.sink() {
                 let _ = s.try_seek(Duration::ZERO);
             }

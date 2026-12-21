@@ -294,7 +294,7 @@ fn explicit_filter_survives_repeat_and_previous() {
     engine.play_from_queue();
     let repeated = engine.q.current.take().map(|t| t.id);
     engine.q.history = vec![allowed, blocked];
-    engine.prev();
+    engine.prev(true);
     let previous_track = engine.q.current.take().unwrap().id;
     let explicit = engine.q.list.as_ref().unwrap().all[0].clone();
     engine.q.list.as_mut().unwrap().all = vec![explicit.clone()];

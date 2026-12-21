@@ -1,7 +1,7 @@
 // Светлые страницы: каждая — список блоков, вид блока задаёт kind.
 
 import { ListView } from "std-widgets.slint";
-import { Icons, Now, Cover, T } from "common.slint";
+import { PlayerTouch, Icons, Now, Cover, T } from "common.slint";
 import { Prof } from "profile.slint";
 
 export struct PCard {
@@ -1635,8 +1635,9 @@ export component MiniPlayer inherits Rectangle {
         font-size: 14px;
         overflow: elide;
     }
-    TouchArea {
-        clicked => { root.open(); }
+    PlayerTouch {
+        tapped => { root.open(); }
+        open-player => { root.open(); }
     }
     Rectangle {
         x: parent.width - 100px;
@@ -1878,7 +1879,10 @@ export component PageView inherits Rectangle {
                 }
                 reject
             }
-            search-input := TextInput {
+            TextInput {
+                init => { self.focus(); }
+                width: parent.width;
+                height: parent.height;
                 text <=> Pages.query;
                 color: T.fg;
                 font-size: 17px;

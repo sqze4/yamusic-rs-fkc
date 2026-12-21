@@ -61,10 +61,17 @@ APK="$OUT/yamusic-rs-fkc-$ABI.apk"
 # Подпись v1 apksigner при minSdk 26 пропускает, а установщики некоторых оболочек без неё пишут «нет сертификата».
 SIGN="--v1-signing-enabled true"
 if [ -n "${ANDROID_KEYSTORE:-}" ]; then
-  KS="$OUT/release.keystore"
-  echo "$ANDROID_KEYSTORE" | base64 -d > "$KS"
-  "$BT/apksigner" sign $SIGN --ks "$KS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --ks-key-alias "$ANDROID_KEY_ALIAS" --out "$APK" "$OUT/aligned.apk"
-  rm -f "$KS"
+  keys=$(mktemp -d)
+  trap 'rm -rf "$keys"' EXIT
+  printf '%s' "$ANDROID_KEYSTORE" | base64 -d > "$keys/original"
+  signer=(--ks "$keys/original" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --ks-key-alias "$ANDROID_KEY_ALIAS")
+  if [[ -n "${ANDROID_LINEAGE:-}" ]]; then
+    printf '%s' "$ANDROID_LINEAGE" | base64 -d > "$keys/lineage"
+    printf '%s' "$ANDROID_NEXT_KEYSTORE" | base64 -d > "$keys/next"
+    signer+=(--next-signer --ks "$keys/next" --ks-pass env:ANDROID_NEXT_PASSWORD --ks-key-alias release
+             --lineage "$keys/lineage" --rotation-min-sdk-version 28)
+  fi
+  "$BT/apksigner" sign $SIGN "${signer[@]}" --out "$APK" "$OUT/aligned.apk"
 else
   echo "::warning::Нет ключа выпуска: APK подписан временным ключом, в релиз он не годится"
   KS="$OUT/debug.keystore"

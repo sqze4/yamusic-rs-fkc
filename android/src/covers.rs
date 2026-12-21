@@ -2,12 +2,16 @@
 
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use yamusic_core::data::images::{Ask, Loader};
 
 /// Бюджет кэша обложек на телефоне.
 const BUDGET: usize = 48 << 20;
+
+// Миниатюры могут занимать больше резерва, пока есть свободное место.
+const THUMB_RESERVE: usize = 12 << 20;
+const THUMB_BYTES: usize = 192 * 192 * 4;
 
 type Waiter = Box<dyn FnOnce(&Image)>;
 
@@ -22,6 +26,9 @@ struct Inner {
     cache: HashMap<String, Entry>,
     bytes: usize,
     tick: u64,
+    thumbs: BTreeMap<u64, String>,
+    large: BTreeMap<u64, String>,
+    thumb_bytes: usize,
     waiting: HashMap<String, Vec<Waiter>>,
 }
 
@@ -73,8 +80,13 @@ impl Images {
         inner.tick += 1;
         let tick = inner.tick;
         let e = inner.cache.get_mut(key)?;
-        e.tick = tick;
-        Some(e.image.clone())
+        let old = std::mem::replace(&mut e.tick, tick);
+        let image = e.image.clone();
+        let order = if e.bytes <= THUMB_BYTES { &mut inner.thumbs } else { &mut inner.large };
+        if let Some(key) = order.remove(&old) {
+            order.insert(tick, key);
+        }
+        Some(image)
     }
 
     fn request(&self, url: &str, px: u32, ask: Ask, f: impl FnOnce(&Image) + 'static) {
@@ -115,12 +127,21 @@ impl Images {
         let mut inner = self.inner.borrow_mut();
         inner.cache.clear();
         inner.bytes = 0;
+        inner.thumbs.clear();
+        inner.large.clear();
+        inner.thumb_bytes = 0;
     }
 
     fn evict(inner: &mut Inner, limit: usize) {
         while inner.bytes > limit && inner.cache.len() > 1 {
-            let oldest = inner.cache.iter().min_by_key(|(_, e)| e.tick).map(|(k, _)| k.clone()).unwrap();
-            let e = inner.cache.remove(&oldest).unwrap();
+            let thumb = inner.large.is_empty() || (inner.thumb_bytes > THUMB_RESERVE
+                && inner.thumbs.first_key_value().map(|(k, _)| k) < inner.large.first_key_value().map(|(k, _)| k));
+            let oldest = if thumb { inner.thumbs.pop_first() } else { inner.large.pop_first() };
+            let Some((_, key)) = oldest else { break };
+            let Some(e) = inner.cache.remove(&key) else { continue };
+            if thumb {
+                inner.thumb_bytes -= e.bytes;
+            }
             inner.bytes -= e.bytes;
         }
     }
@@ -133,6 +154,21 @@ impl Images {
         let image = Image::from_rgba8(buf);
         inner.tick += 1;
         let tick = inner.tick;
+        if let Some(old) = inner.cache.remove(&key) {
+            inner.bytes -= old.bytes;
+            if old.bytes <= THUMB_BYTES {
+                inner.thumbs.remove(&old.tick);
+                inner.thumb_bytes -= old.bytes;
+            } else {
+                inner.large.remove(&old.tick);
+            }
+        }
+        if bytes <= THUMB_BYTES {
+            inner.thumb_bytes += bytes;
+            inner.thumbs.insert(tick, key.clone());
+        } else {
+            inner.large.insert(tick, key.clone());
+        }
         inner.bytes += bytes;
         inner.cache.insert(key, Entry { image: image.clone(), bytes, tick });
         Self::evict(&mut inner, BUDGET);

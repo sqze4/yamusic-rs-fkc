@@ -77,6 +77,8 @@ export struct ArtistCard {
 export global Now {
     in property <Icons> icons;
     in property <bool> has-track;
+    in property <bool> has-album;
+    in property <bool> has-artist;
     in property <string> track-id;
     in property <string> source: "Моя волна";
     in property <string> title;
@@ -116,6 +118,7 @@ export global Now {
     callback play-pause();
     callback next();
     callback prev();
+    callback previous-track();
     callback like();
     callback dislike();
     callback seek(float);
@@ -196,6 +199,35 @@ export component CollapseIcon inherits Path {
     commands: "M14 4v6h6 M14 10l6.5-6.5 M10 20v-6H4 M10 14l-6.5 6.5";
 }
 
+// Один жест даёт одну команду, даже если палец отпущен за пределами плашки.
+export component PlayerTouch inherits TouchArea {
+    in property <bool> switch-tracks;
+    callback open-player();
+    out property <length> dx: self.mouse-x - self.pressed-x;
+    out property <length> dy: self.mouse-y - self.pressed-y;
+    // Ограничиваем сдвиг на длинном жесте. Отпущенную карточку плавно возвращаем.
+    out property <length> shift: self.pressed && root.switch-tracks && abs(dx) > abs(dy) * 1.25
+        ? dx / (1 + abs(dx) / max(1px, self.width)) : 0px;
+    animate shift { duration: self.pressed ? 0ms : 240ms; easing: ease-out; }
+    out property <float> fade: 1 - min(0.55, abs(shift) / max(1px, self.width));
+    pointer-event(e) => {
+        if e.kind == PointerEventKind.up && Now.has-track {
+            if self.dy <= -40px && -self.dy > abs(self.dx) * 1.25 {
+                root.open-player();
+            } else if root.switch-tracks && abs(self.dx) >= 40px && abs(self.dx) > abs(self.dy) * 1.25 {
+                if self.dx < 0px {
+                    Now.next();
+                } else {
+                    Now.previous-track();
+                }
+            } else if abs(self.dx) < 10px && abs(self.dy) < 10px {
+                root.tapped();
+            }
+        }
+    }
+    callback tapped();
+}
+
 /// Обложка с плейсхолдером, пока картинка грузится.
 export component Cover inherits Rectangle {
     in property <image> source;
@@ -219,22 +251,20 @@ export component MarqueeText inherits Rectangle {
     in property <length> font-size: 17px;
     in property <string> font-family;
     in property <int> font-weight: 400;
-    property <length> offset: 0px;
-    property <bool> moving-left: true;
-    property <int> pause-frames: 25;
+    in property <bool> active: true;
+    property <duration> started;
+    property <length> distance: max(0px, label.preferred-width - self.width);
+    property <float> travel: distance / 1px * 25;
+    property <float> phase: active && distance > 0px
+        ? mod((animation-tick() - started) / 1ms, 2 * (travel + 850)) : 0;
     clip: true;
-    changed text => {
-        root.offset = 0px;
-        root.moving-left = true;
-        root.pause-frames = 25;
-    }
-    changed width => {
-        root.offset = 0px;
-        root.moving-left = true;
-    }
+    init => { root.started = animation-tick(); }
+    changed text => { root.started = animation-tick(); }
+    changed active => { root.started = animation-tick(); }
+    changed width => { root.started = animation-tick(); }
 
     label := Text {
-        x: root.offset;
+        x: -clamp(min(root.phase - 850, 2 * root.travel + 1700 - root.phase), 0, root.travel) * 1px / 25;
         width: self.preferred-width;
         height: parent.height;
         text: root.text;
@@ -244,28 +274,7 @@ export component MarqueeText inherits Rectangle {
         font-weight: root.font-weight;
         vertical-alignment: center;
     }
-    Timer {
-        interval: 30ms;
-        running: label.preferred-width > root.width;
-        triggered => {
-            if root.pause-frames > 0 {
-                root.pause-frames -= 1;
-            } else if root.moving-left {
-                let end = min(0px, root.width - label.preferred-width);
-                if root.offset > end {
-                    root.offset = max(end, root.offset - 1.5px);
-                } else {
-                    root.moving-left = false;
-                    root.pause-frames = 25;
-                }
-            } else if root.offset < 0px {
-                root.offset = min(0px, root.offset + 1.5px);
-            } else {
-                root.moving-left = true;
-                root.pause-frames = 25;
-            }
-        }
-    }
+
 }
 
 /// Трек в списке: обложка 52, название, исполнители и «ещё».

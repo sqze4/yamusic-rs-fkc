@@ -149,9 +149,21 @@ impl Api {
                 albums: restored_albums(id, Vec::new()), ..Default::default()
             });
         }
-        let tracks = self.get_raw(&format!("/artists/{id}/tracks")).unwrap_or_default();
-        let fam = self.get_raw(&format!("/artists/{id}/familiar-you/info?withWaveInfo=true&withCollectionInfo=true")).unwrap_or_default();
-        let block = |b: &str| cards(&self.get_raw(&format!("/artists/{id}/blocks/{b}")).unwrap_or_default());
+        let get = |path: &str| self.get_raw(&format!("/artists/{id}/{path}")).unwrap_or_default();
+        let sections = [
+            ["tracks", "familiar-you/info?withWaveInfo=true&withCollectionInfo=true"],
+            ["blocks/artist-studio-albums", "blocks/artist-albums"],
+            ["blocks/artist-playlists", "blocks/artist-compilations"],
+            ["blocks/similar-artists", "blocks/artist-release"],
+        ];
+        #[cfg(not(target_os = "android"))]
+        let data = sections.map(|pair| pair.map(get));
+        #[cfg(target_os = "android")]
+        let data = std::thread::scope(|scope| {
+            let jobs = sections.map(|pair| scope.spawn(move || pair.map(get)));
+            jobs.map(|job| job.join().unwrap_or_default())
+        });
+        let [[tracks, fam], [studio, albums], [playlists, compilations], [similar, release]] = data;
         // Сервер отдаёт альбомы вперемешку, у оригинала новые идут первыми (#52).
         let by_year = |mut v: Vec<Card>| {
             v.sort_by_key(|c| std::cmp::Reverse(c.year.get(..4).and_then(|y| y.parse::<u32>().ok()).unwrap_or(0)));
@@ -171,12 +183,12 @@ impl Api {
             familiar_tracks: fam.pointer("/collection/trackCount").and_then(|x| x.as_u64()).unwrap_or(0)
                 + fam.pointer("/wave/trackCount").and_then(|x| x.as_u64()).unwrap_or(0),
             familiar_albums: fam.pointer("/collection/albumCount").and_then(|x| x.as_u64()).unwrap_or(0),
-            studio: by_year(block("artist-studio-albums")),
-            albums: restored_albums(id, by_year(block("artist-albums"))),
-            playlists: block("artist-playlists"),
-            compilations: block("artist-compilations"),
-            similar: block("similar-artists"),
-            release: self.get_raw(&format!("/artists/{id}/blocks/artist-release")).ok().and_then(|v| release_card(&v)),
+            studio: by_year(cards(&studio)),
+            albums: restored_albums(id, by_year(cards(&albums))),
+            playlists: cards(&playlists),
+            compilations: cards(&compilations),
+            similar: cards(&similar),
+            release: release_card(&release),
         })
     }
 

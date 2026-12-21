@@ -1,6 +1,6 @@
 // Фон «Моей волны» рисует OpenGL под прозрачным окном.
 
-import { Icons, WheelCard, Row, ArtistCard, Now, Cover, MarqueeText, T } from "common.slint";
+import { PlayerTouch, Icons, WheelCard, Row, ArtistCard, Now, Cover, MarqueeText, T } from "common.slint";
 import { Player } from "player.slint";
 import { MenuSheet, QualitySheet, TimerSheet, TrackSheet, PickSheet, ArtistsSheet, AboutSheet, SortSheet } from "sheets.slint";
 import { Prof, ProfileScreens, AboutPage, LogoutSheet } from "profile.slint";
@@ -353,48 +353,69 @@ export component App inherits EdgeSwipeGuard {
                 // Обложка перекрывает низ фото, на низком экране от него осталась бы одна голова.
                 property <bool> show-portrait: Now.cutout.width > 0 && portrait-height >= wave.art-size * 2;
                 property <length> name-y: show-portrait ? wave.header-y + 62px : max(wave.header-y + 40px, wave.play-y - 80px);
-                TouchArea {
-                    y: parent.name-y;
-                    height: 64px;
-                    clicked => { Now.open-artist(-1); }
-                }
-                Text {
-                    y: parent.name-y;
+                // Двигаем содержимое, оставляя координаты касания неподвижными.
+                Rectangle {
+                    x: card-touch.shift;
                     width: parent.width;
-                    height: 64px;
-                    text: Now.artist;
-                    color: #fff;
-                    font-family: "YS Music Headline";
-                    font-weight: 900;
-                    font-size: 56px * min(1, (parent.width - 32px) / max(1px, probe.preferred-width));
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-                if playing-wave.show-portrait: TouchArea {
-                    x: (parent.width - self.width) / 2;
-                    y: parent.portrait-y;
-                    width: min(parent.width - 48px, self.height * 1.12);
-                    height: parent.portrait-height;
-                    Image {
-                        x: 0;
-                        y: 0;
+                    height: parent.height;
+                    y: 0px;
+                    opacity: card-touch.fade;
+                    Text {
+                        y: playing-wave.name-y;
                         width: parent.width;
-                        height: parent.height;
-                        source: Now.cutout;
-                        image-fit: contain;
+                        height: 64px;
+                        text: Now.artist;
+                        color: #fff;
+                        font-family: "YS Music Headline";
+                        font-weight: 900;
+                        font-size: 56px * min(1, (parent.width - 32px) / max(1px, probe.preferred-width));
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
                     }
-                    clicked => { Now.open-artist(-1); }
+                    if playing-wave.show-portrait: Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        y: playing-wave.portrait-y;
+                        width: min(parent.width - 48px, self.height * 1.12);
+                        height: playing-wave.portrait-height;
+                        Image {
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            height: parent.height;
+                            source: Now.cutout;
+                            image-fit: contain;
+                        }
+                    }
+                    Rectangle {
+                        x: (parent.width - wave.art-size) / 2;
+                        y: wave.play-y;
+                        width: wave.art-size;
+                        height: wave.art-size;
+                        Cover {
+                            source: Now.cover;
+                            radius: 9px;
+                        }
+                    }
                 }
-                TouchArea {
-                    x: (parent.width - wave.art-size) / 2;
-                    y: wave.play-y;
-                    width: wave.art-size;
-                    height: wave.art-size;
-                    Cover {
-                        source: Now.cover;
-                        radius: 9px;
+                card-touch := PlayerTouch {
+                    y: wave.header-y + 48px;
+                    width: parent.width;
+                    height: max(0px, wave.track-y - self.y);
+                    switch-tracks: true;
+                    open-player => { player.open = true; }
+                    property <length> center-distance: abs(self.pressed-x - self.width / 2);
+                    property <length> start-y: self.y + self.pressed-y;
+                    tapped => {
+                        if self.start-y >= wave.play-y && self.start-y < wave.play-y + wave.art-size
+                            && self.center-distance <= wave.art-size / 2 {
+                            player.open = true;
+                        } else if (self.start-y >= playing-wave.name-y && self.start-y < playing-wave.name-y + 64px)
+                            || (playing-wave.show-portrait && self.start-y >= playing-wave.portrait-y
+                                && self.start-y < playing-wave.portrait-y + playing-wave.portrait-height
+                                && self.center-distance <= min(self.width - 48px, playing-wave.portrait-height * 1.12) / 2) {
+                            Now.open-artist(-1);
+                        }
                     }
-                    clicked => { player.open = true; }
                 }
             }
 
@@ -415,13 +436,14 @@ export component App inherits EdgeSwipeGuard {
                 }
                 HorizontalLayout {
                     x: (root.started ? 16px : 56px) + plate-swipe.shift;
-                    y: 13px;
+                    y: (parent.height - self.height) / 2;
                     width: parent.width - 2 * (root.started ? 16px : 56px);
                     height: 30px;
-                    animate x { duration: plate-swipe.swiping ? 0ms : 200ms; }
+                    opacity: plate-swipe.fade;
                     alignment: center;
                     spacing: 6px;
                     MarqueeText {
+                        active: !Pages.shown && !player.open;
                         width: min(parent.width - (Now.explicit ? 22px : 0px), self.natural-width);
                         height: 30px;
                         text: Now.title != "" ? Now.title : Now.status;
@@ -431,32 +453,17 @@ export component App inherits EdgeSwipeGuard {
                         font-size: 17px;
                     }
                     if Now.explicit: Image {
-                        y: (56px - 16px) / 2;
+                        y: (parent.height - self.height) / 2;
                         width: 16px;
                         height: 16px;
                         source: root.icons.explicit;
                         colorize: #ffffff99;
                     }
                 }
-                // Плашку листают вбок, как обложку в плеере: влево следующий трек, вправо предыдущий.
-                // Сдвиг считает сама TouchArea: из SwipeGestureHandler касание доходило до неё тапом (#241).
-                plate-swipe := TouchArea {
-                    property <length> shift: self.pressed && Now.has-track ? self.mouse-x - self.pressed-x : 0px;
-                    property <bool> swiping: self.pressed;
-                    pointer-event(e) => {
-                        if e.kind == PointerEventKind.up && Now.has-track {
-                            if self.mouse-x - self.pressed-x < -60px {
-                                Now.next();
-                            } else if self.mouse-x - self.pressed-x > 60px {
-                                Now.prev();
-                            }
-                        }
-                    }
-                    clicked => {
-                        if Now.has-track && abs(self.mouse-x - self.pressed-x) <= 60px {
-                            player.open = true;
-                        }
-                    }
+                plate-swipe := PlayerTouch {
+                    switch-tracks: true;
+                    tapped => { player.open = true; }
+                    open-player => { player.open = true; }
                 }
                 if !root.started: Rectangle {
                     x: parent.width - 56px;
@@ -717,6 +724,18 @@ export component App inherits EdgeSwipeGuard {
             player.lyrics-full = true;
         }
         playlists => { player.show-playlists(); }
+        open-album => {
+            menu.open = false;
+            player.open = false;
+            Prof.screen = 0;
+            Now.open-album();
+        }
+        open-artist => {
+            menu.open = false;
+            player.open = false;
+            Prof.screen = 0;
+            Now.open-artist(-1);
+        }
     }
     TrackSheet {
         width: root.width;
