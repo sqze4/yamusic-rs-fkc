@@ -190,25 +190,27 @@ export component Player inherits Rectangle {
             height: flick.content-height;
 
             // Обложку листают вбок: влево следующий трек, вправо предыдущий.
-            if !Now.lyrics-mode || !Now.has-lyrics: flip := SwipeGestureHandler {
-                property <length> shift: self.swiping ? self.current-position.x - self.pressed-position.x : 0px;
+            // Считаем жест в TouchArea: Android иногда теряет первый свайп,
+            // когда его забирает SwipeGestureHandler внутри Flickable.
+            if !Now.lyrics-mode || !Now.has-lyrics: flip := TouchArea {
+                property <length> delta: self.pressed ? self.mouse-x - self.pressed-x : 0px;
                 x: root.side;
                 y: root.art-y;
                 width: root.art-size;
                 height: root.art-size;
-                handle-swipe-left: true;
-                handle-swipe-right: true;
-                swiped => {
-                    if self.current-position.x - self.pressed-position.x < -80px {
-                        Now.next();
-                    } else if self.current-position.x - self.pressed-position.x > 80px {
-                        Now.prev();
+                pointer-event(e) => {
+                    if e.kind == PointerEventKind.up {
+                        if self.mouse-x - self.pressed-x < -80px {
+                            Now.next();
+                        } else if self.mouse-x - self.pressed-x > 80px {
+                            Now.prev();
+                        }
                     }
                 }
                 Cover {
-                    x: flip.shift;
-                    animate x { duration: flip.swiping ? 0ms : 200ms; }
-                    opacity: 1 - min(0.6, abs(flip.shift) / root.art-size);
+                    x: flip.delta;
+                    animate x { duration: flip.pressed ? 0ms : 200ms; }
+                    opacity: 1 - min(0.6, abs(flip.delta) / root.art-size);
                     source: Now.cover-big;
                     radius: 12px;
                 }
@@ -292,6 +294,7 @@ export component Player inherits Rectangle {
                     alignment: start;
                     spacing: 6px;
                     Text {
+                        width: parent.width - (Now.explicit ? 22px : 0px);
                         text: Now.version == "" ? Now.title : Now.title + " (" + Now.version + ")";
                         color: #fff;
                         font-size: 21px;
@@ -416,7 +419,7 @@ export component Player inherits Rectangle {
                         clicked => { Now.play-pause(); }
                     }
                 }
-                TouchArea {
+                next-track := TouchArea {
                     x: controls.width / 2 + 60.2px - 12px;
                     y: 150.7px;
                     width: 48px;
@@ -426,7 +429,11 @@ export component Player inherits Rectangle {
                         height: 30px;
                         forward: true;
                     }
-                    clicked => { Now.next(); }
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.up {
+                            Now.next();
+                        }
+                    }
                 }
                 IconButton {
                     x: controls.width - 63.6px;

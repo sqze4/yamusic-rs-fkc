@@ -420,6 +420,7 @@ export component App inherits EdgeSwipeGuard {
                     alignment: center;
                     spacing: 6px;
                     Text {
+                        width: parent.width - (Now.explicit ? 22px : 0px);
                         text: Now.title != "" ? Now.title : Now.status;
                         color: #ffffff99;
                         font-family: "YS Music Headline";
